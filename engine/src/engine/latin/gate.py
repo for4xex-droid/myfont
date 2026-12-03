@@ -238,12 +238,46 @@ def overshoot_limit(resolved) -> tuple[str, float]:
     return "flat", 0.0
 
 
+def _bottom_overshoot(outline: GlyphOutline, limit: float) -> float:
+    """丸の下のはみ出し。基線を横切る尾は、碗の底とは別に置く。"""
+    outer = [
+        point
+        for contour, hole in zip(outline.contours, outline.holes, strict=True)
+        if not hole
+        for point in contour
+    ]
+    if not outer:
+        return 0.0
+    ymin = min(point.y for point in outer)
+    below = -ymin
+    if below <= limit + _OVERSHOOT_TOL:
+        return below
+    xs = [point.x for point in outer]
+    lo, hi = min(xs), max(xs)
+    span = hi - lo
+    if span < 1.0:
+        return below
+    band = [
+        point.y
+        for point in outer
+        if lo + 0.35 * span <= point.x <= lo + 0.65 * span
+    ]
+    if not band:
+        return below
+    bowl = -min(band)
+    if abs(bowl - limit) <= _OVERSHOOT_TOL:
+        return bowl
+    return below
+
+
 def overshoot_violations(outline: GlyphOutline, resolved) -> list[str]:
     """G-O。墨のはみ出しが、様式の値から 1 UPM を超えた字を返す。"""
     _left, ymin, _right, ymax = _box(outline)
     above = ymax - resolved.style.cap_height
     below = -ymin
     kind, limit = overshoot_limit(resolved)
+    if kind == "round":
+        below = _bottom_overshoot(outline, limit)
     if kind == "apex":
         bands = _apex_bands(resolved.skeleton)
         found = []

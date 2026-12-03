@@ -1,0 +1,24 @@
+glyph: Q
+unicode: 0x0051
+structure: bowl
+groups: [round]
+strokes:
+  - id: bowl
+    closed: true
+    knots:
+      - [0.50, 0.00, smooth]
+      - [1.00, 0.50, smooth]
+      - [0.50, 1.00, smooth]
+      - [0.00, 0.50, smooth]
+    tension: 1.0
+    role: bowl
+    ends: {start: none, end: none}
+  - id: tail
+    # 暫定。碗の中心から見て -48°（右が 0°、下へ負）。尾の向きは -49°。
+    # 平切りは外縁から 104 出る。太さは幹。カウンターには入れない。
+    knots: [[0.72855, 0.16432, line], [0.86907, 0.00254, line]]
+    role: thick
+    ends: {start: none, end: none}
+joins: []
+sides: {left: round, right: round}
+expect: {contours: 2, holes: 1}
