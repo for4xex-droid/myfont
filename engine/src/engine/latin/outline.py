@@ -8,7 +8,11 @@ from pathops import Path, simplify
 
 from engine.curve_fit import (
     ContourPath,
+    _densify,
+    _fit_cubic,
+    _open_ring,
     _polyline_extrema,
+    _straight_ends,
     detect_corners,
     fit_closed_contour,
     fit_crown_pinned_contour,
@@ -561,6 +565,213 @@ def _faired_crown(
     return faired
 
 
+def _line_gap(chain: list[tuple[float, float]]) -> float:
+    """折れ線が、端を結ぶ直線からどれだけ離れるか。"""
+    if len(chain) < 3:
+        return 0.0
+    ax, ay = chain[0]
+    bx, by = chain[-1]
+    dx, dy = bx - ax, by - ay
+    length2 = dx * dx + dy * dy
+    if length2 < 1e-12:
+        return 0.0
+    worst = 0.0
+    for px, py in chain[1:-1]:
+        t = ((px - ax) * dx + (py - ay) * dy) / length2
+        t = 0.0 if t < 0.0 else 1.0 if t > 1.0 else t
+        worst = max(worst, math.hypot(px - (ax + t * dx), py - (ay + t * dy)))
+    return worst
+
+
+def _round_pt(point: tuple[float, float]) -> tuple[float, float]:
+    return (float(round(point[0])), float(round(point[1])))
+
+
+def _span_error(chain: list[tuple[float, float]], seg: tuple) -> float:
+    return hausdorff_path_to_polyline(
+        ContourPath(start=_round_pt(chain[0]), segs=[seg]), chain
+    )
+
+
+def _as_cubic(chain: list[tuple[float, float]]) -> tuple | None:
+    """区間を一本の三次曲線にする。節は整数で、丸めたあとの誤差で選ぶ。"""
+    if len(chain) < 2:
+        return None
+    start, end = _round_pt(chain[0]), _round_pt(chain[-1])
+    if len(chain) < 3:
+        return ("L", end[0], end[1])
+    work = [start, *chain[1:-1], end]
+    source = _densify(work) if len(work) > 3 else work
+    cubic = _fit_cubic(source, reparam_iters=12)
+    if cubic is None:
+        return None
+    _p0, p1, p2, _p3 = cubic
+    return (
+        "C",
+        float(round(p1[0])),
+        float(round(p1[1])),
+        float(round(p2[0])),
+        float(round(p2[1])),
+        end[0],
+        end[1],
+    )
+
+
+def _fit_span(chain: list[tuple[float, float]], max_error: float, depth: int = 0) -> list[tuple]:
+    """角と極値のあいだを、誤差以内でいちばん少ない曲線に分ける。
+
+    誤差の山で何度も割ると、極値のそばに節が溜まる。
+    一本で足りないときは、区間を横断して誤差が小さい分け方を採る。
+    """
+    if len(chain) < 2:
+        return []
+    end = _round_pt(chain[-1])
+    if len(chain) == 2 or _line_gap(chain) <= max_error * 0.5:
+        return [("L", end[0], end[1])]
+    cubic = _as_cubic(chain)
+    if cubic is not None and _span_error(chain, cubic) <= max_error:
+        return [cubic]
+    if depth >= 4 or len(chain) < 8:
+        return [("L", end[0], end[1])] if cubic is None else [cubic]
+    best_at: int | None = None
+    best_err = 1e9
+    mid_at: int | None = None
+    mid_dist = 1e9
+    step = max(1, (len(chain) - 5) // 8)
+    center = len(chain) / 2.0
+    for index in range(3, len(chain) - 3, step):
+        left, right = chain[: index + 1], chain[index:]
+        left_seg, right_seg = _as_cubic(left), _as_cubic(right)
+        if left_seg is None or right_seg is None:
+            continue
+        err = max(_span_error(left, left_seg), _span_error(right, right_seg))
+        if err < best_err:
+            best_err = err
+            best_at = index
+        if err <= max_error and abs(index - center) < mid_dist:
+            mid_dist = abs(index - center)
+            mid_at = index
+    if mid_at is not None:
+        best_at = mid_at
+        left, right = chain[: mid_at + 1], chain[mid_at:]
+        best_err = max(
+            _span_error(left, _as_cubic(left)), _span_error(right, _as_cubic(right))
+        )
+    single = _span_error(chain, cubic) if cubic is not None else 1e9
+    if best_at is None or best_err >= single - 1e-6:
+        # 割っても誤差が減らない曲線は、そのまま一本にする。
+        return [cubic] if cubic is not None else [("L", end[0], end[1])]
+    if best_err <= max_error:
+        left_seg = _as_cubic(chain[: best_at + 1])
+        right_seg = _as_cubic(chain[best_at:])
+        if left_seg is not None and right_seg is not None:
+            return [left_seg, right_seg]
+    return _fit_span(chain[: best_at + 1], max_error, depth + 1) + _fit_span(
+        chain[best_at:], max_error, depth + 1
+    )
+
+
+def _economical_contour(
+    points: list[tuple[float, float]],
+    curve: dict,
+    *,
+    hole: bool,
+    line_tol: float,
+) -> ContourPath | None:
+    """角と極値と、長い直線の端だけを節にして当てる。"""
+    pts = _open_ring(points)
+    if len(pts) < 4:
+        return None
+    corner = float(curve["corner_deg"])
+    max_error = float(curve["max_error"])
+    pins = sorted(
+        set(detect_corners(pts, angle_deg=corner, min_sep_upm=10.0))
+        | set(_polyline_extrema(pts))
+        | set(_straight_ends(pts))
+    )
+    if len(pins) < 3:
+        return None
+    segs: list[tuple] = []
+    for index, start_at in enumerate(pins):
+        end_at = pins[(index + 1) % len(pins)]
+        if end_at > start_at:
+            chain = pts[start_at : end_at + 1]
+        else:
+            chain = pts[start_at:] + pts[: end_at + 1]
+        segs.extend(_fit_span(chain, max_error))
+    if not segs:
+        return None
+    path = _post(
+        ContourPath(start=_round_pt(pts[pins[0]]), segs=segs),
+        pts,
+        curve,
+        hole=hole,
+        line_tol=line_tol,
+    )
+    # 角の欠落や自己交差だけをここで落とす。誤差の採否は呼び出し側が、
+    # 今の当てはめより悪くならない範囲で決める。
+    path = _drop_flat_line_joints(path)
+    if _reject(path, pts, float(curve["max_error"]) + 0.75, "") is not None:
+        return None
+    return path
+
+
+def _drop_flat_line_joints(path: ContourPath, min_turn: float = 1.0) -> ContourPath:
+    """直線どうしの、1° 未満の折れを一つの直線にまとめる。"""
+    points = path.on_curve_points()
+    if len(points) < 4 or len(path.segs) != len(points):
+        return path
+    kinds = [seg[0] for seg in path.segs]
+    drop: set[int] = set()
+    count = len(points)
+    for index in range(count):
+        if kinds[index - 1] != "L" or kinds[index] != "L":
+            continue
+        before, point, after = points[index - 1], points[index], points[(index + 1) % count]
+        v1x, v1y = point[0] - before[0], point[1] - before[1]
+        v2x, v2y = after[0] - point[0], after[1] - point[1]
+        turn = abs(math.degrees(math.atan2(v1x * v2y - v1y * v2x, v1x * v2x + v1y * v2y)))
+        if turn < min_turn:
+            drop.add(index)
+    if not drop:
+        return path
+    kept = [index for index in range(count) if index not in drop]
+    if len(kept) < 3:
+        return path
+    start = points[kept[0]]
+    segs: list[tuple] = []
+    for left, right in zip(kept, kept[1:] + kept[:1], strict=True):
+        end = points[right]
+        if right == (left + 1) % count and kinds[left] == "C":
+            segs.append(path.segs[left])
+        else:
+            segs.append(("L", end[0], end[1]))
+    return ContourPath(start=start, segs=segs)
+
+
+def _curvature_jump(path: ContourPath) -> float:
+    """隣り合う折れの曲率の差の最大。当て直しが膝を作ったら、採らない。"""
+    pts = path.sample(n_per_seg=6)
+    count = len(pts)
+    if count < 8:
+        return 0.0
+    rates: list[float] = []
+    for index in range(count):
+        ax, ay = pts[index - 1]
+        bx, by = pts[index]
+        cx, cy = pts[(index + 1) % count]
+        v1x, v1y = bx - ax, by - ay
+        v2x, v2y = cx - bx, cy - by
+        left = math.hypot(v1x, v1y)
+        right = math.hypot(v2x, v2y)
+        if left < 1e-6 or right < 1e-6:
+            rates.append(0.0)
+            continue
+        turn = math.atan2(v1x * v2y - v1y * v2x, v1x * v2x + v1y * v2y)
+        rates.append(turn / ((left + right) / 2.0))
+    return max(abs(rates[index] - rates[index - 1]) for index in range(count))
+
+
 def _anchor_budget(points: list[tuple[float, float]], corner_deg: float, cap: int) -> int:
     ring = points
     if len(ring) > 1 and ring[0] == ring[-1]:
@@ -624,14 +835,32 @@ def fit_outline(outline: GlyphOutline, style: Style) -> tuple[ContourPath, ...]:
             if tight is not None:
                 refit = _post(tight, points, curve, hole=hole, line_tol=line_tol)
                 error = hausdorff_path_to_polyline(refit, points)
-                # 節点が予算を超えるときだけ、通常の許容（max_error + 0.75）で
-                # 点の少ない当てはめに替える。予算内の字はここを通らない。
                 if (
-                    error <= limit
+                    error <= float(curve["max_error"])
                     and len(refit.on_curve_points()) <= budget
                     and _reject(refit, points, limit, outline.glyph) is None
                 ):
                     chosen = refit
+        spare = _economical_contour(points, curve, hole=hole, line_tol=line_tol)
+        if spare is not None:
+            spare_err = hausdorff_path_to_polyline(spare, points)
+            chosen_err = hausdorff_path_to_polyline(chosen, points)
+            # 誤差 0.6 以内の方を採るのは、今の当てはめより節が少なく誤差も小さいとき（一様な線の様式だけ。
+            # nib の様式の当てはめは、凍結した G-SEP の距離が余裕なく乗っているので替えない）。
+            # または予算に収まり、今の当てはめが予算を超えたか、誤差が 0.85 を超えたとき。
+            within = spare_err <= float(curve["max_error"]) + 1e-6
+            spare_nodes = len(spare.on_curve_points())
+            too_coarse = chosen_err > float(curve["max_error"]) + 0.25
+            fewer_and_closer = (
+                style.pen.type == "mono"
+                and spare_nodes < len(chosen.on_curve_points())
+                and spare_err <= chosen_err
+            )
+            if within and (
+                fewer_and_closer
+                or (spare_nodes <= budget and (len(chosen.on_curve_points()) > budget or too_coarse))
+            ):
+                chosen = spare
         if outline.fair:
             faired = fair_contour(chosen, points)
             if _reject(faired, points, limit, outline.glyph) is None:

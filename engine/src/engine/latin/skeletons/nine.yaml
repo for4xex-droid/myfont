@@ -3,25 +3,27 @@ unicode: 0x0039
 structure: branch
 groups: [round]
 strokes:
-  - id: bowl
-    # 6 の碗を、単位座標で 180° 回したもの。
-    closed: true
+  - id: hook
+    # 6 を 180° 回したもの。左下の端から右へ巻いて昇り、上の碗の右の極へ同じ接線で入る。
     knots:
-      - [1.00, 0.75, smooth]
-      - [0.50, 0.50, smooth]
-      - [0.00, 0.75, smooth]
-      - [0.50, 1.00, smooth]
+      - [0.16, 0.10, smooth, 330]
+      - [0.50, 0.00, smooth, 0]
+      - [0.90, 0.30, smooth, 72]
+      - [1.00, 0.656, smooth, 90]
+    tension: 1.0
+    role: bowl
+    ends: {start: round_end, end: none}
+  - id: bowl
+    # 上の碗は天地の 0.36 から。右の極から反時計回りに一周する。
+    knots:
+      - [1.00, 0.68, smooth, 90]
+      - [0.50, 1.00, smooth, 180]
+      - [0.00, 0.68, smooth, 270]
+      - [0.50, 0.36, smooth, 0]
+      - [1.00, 0.68, smooth, 90]
     tension: 1.0
     role: bowl
     ends: {start: none, end: none}
-  - id: arc
-    # 6 の弧を、同じ回転で基線の平切りへ下ろす。
-    knots:
-      - [0.532, 0.00, line]
-      - [0.452, 0.50, line]
-    tension: 1.0
-    role: thick
-    ends: {start: foot, end: none}
 joins: []
 sides: {left: round, right: round}
 expect: {contours: 2, holes: 1}

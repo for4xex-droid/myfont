@@ -4,26 +4,25 @@ structure: branch
 groups: [round]
 strokes:
   - id: upper
+    # 上の弧は下より小さい。腰で左へ折り返して腕になり、先は墨の幅のおよそ 40%。
     knots:
-      - [0.22, 0.78, smooth]
-      - [0.55, 1.00, smooth]
-      - [1.00, 0.47, smooth]
+      - [0.07, 0.83, smooth, 52]
+      - [0.47, 1.00, smooth, 0]
+      - [0.90, 0.78, smooth, 270]
+      - [0.51, 0.54, smooth, 180]
     tension: 1.0
     role: bowl
-    ends: {start: open, end: none}
+    ends: {start: open, end: open}
   - id: lower
+    # 下の弧は腕の先から右へ出て、右で丸まり、底を回って左下の端で終わる。端の切り口は C と同じく垂直。
     knots:
-      - [1.00, 0.53, smooth]
-      - [0.55, 0.00, smooth]
-      - [0.22, 0.22, smooth]
+      - [0.51, 0.54, smooth, 0]
+      - [0.98, 0.26, smooth, 270]
+      - [0.50, 0.00, smooth, 180]
+      - [0.05, 0.17, smooth, 128]
     tension: 1.0
     role: bowl
-    ends: {start: none, end: open}
-  - id: waist
-    # 暫定。上下の弧の右端を、この縦の幹でつなぐ。
-    knots: [[1.00, 0.28, line], [1.00, 0.72, line]]
-    role: thick
-    ends: {start: none, end: none}
+    ends: {start: open, end: open}
 joins: []
 sides: {left: open, right: round}
 expect: {contours: 1, holes: 0}

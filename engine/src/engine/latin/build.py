@@ -706,8 +706,19 @@ def _fit_bowls(resolved: Resolved) -> tuple[dict[str, _Frame], float]:
     frames: dict[str, _Frame] = {}
     shrink = 0.0
     bowls = [stroke for stroke in resolved.skeleton.strokes if stroke.role == "bowl"]
-    groups: list[list[Stroke]] = [[s for s in bowls if _bowl_joined(s, resolved)]]
-    groups += [[s] for s in bowls if not _bowl_joined(s, resolved)]
+    joined = [stroke for stroke in bowls if _bowl_joined(stroke, resolved)]
+    free = [stroke for stroke in bowls if not _bowl_joined(stroke, resolved)]
+    closed = [stroke for stroke in free if stroke.closed]
+    opened = [stroke for stroke in free if not stroke.closed]
+    groups: list[list[Stroke]] = []
+    if joined:
+        groups.append(joined)
+    # 閉じた碗が二つ以上なら、腰を共有できるよう一つの枠に入れる。
+    if len(closed) >= 2:
+        groups.append(closed)
+    else:
+        groups.extend([stroke] for stroke in closed)
+    groups.extend([stroke] for stroke in opened)
     for group in groups:
         if not group:
             continue
@@ -720,15 +731,14 @@ def _fit_bowls(resolved: Resolved) -> tuple[dict[str, _Frame], float]:
             else:
                 lo = 0.0
         target_y = (lo, hi)
-        # 上だけ、または下だけの碗は、天地いっぱいへ引き伸ばさない。
-        # 外の頂は丸のオーバーシュート、内側は中心をまたいで隣の画と重なる。
+        # 天地に届かない側は引き伸ばさない。中心線の端を、節点の高さ×キャップに留める。
+        pin_lo = pin_hi = None
         if not _bowl_joined(group[0], resolved):
             knot_y = [knot.y for stroke in group for knot in stroke.knots]
-            overlap = resolved.pen.stem * cap * 0.80
-            if min(knot_y) >= 0.45:
-                target_y = (cap * 0.5 - overlap, target_y[1])
-            elif max(knot_y) <= 0.55:
-                target_y = (target_y[0], cap * 0.5 + overlap)
+            if min(knot_y) > 0.02:
+                pin_lo = min(knot_y) * cap
+            if max(knot_y) < 0.98:
+                pin_hi = max(knot_y) * cap
         frame = _plain_frame(group[0], resolved)
         closed = group[0].closed
         target_x = None
@@ -762,8 +772,12 @@ def _fit_bowls(resolved: Resolved) -> tuple[dict[str, _Frame], float]:
             line, ink = _boxes(
                 built, level=_bowl_joined(group[0], resolved), envelope=envelope
             )
+            goal_y = (
+                target_y[0] if pin_lo is None else pin_lo - (line[2] - ink[2]),
+                target_y[1] if pin_hi is None else pin_hi + (ink[3] - line[3]),
+            )
             y_off, y_scale = _refit(
-                frame.y_off, frame.y_scale, line[2], line[3], ink[2], ink[3], target_y
+                frame.y_off, frame.y_scale, line[2], line[3], ink[2], ink[3], goal_y
             )
             x_off, x_scale = frame.x_off, frame.x_scale
             if target_x is not None:
@@ -907,7 +921,7 @@ def _stroke_paths(
             poly = banded
         else:
             poly = variable_width_outline(ext_samples, ext_widths, close=True)
-            poly = _square_lateral_cuts(poly, samples, widths, stroke, resolved)
+        poly = _square_lateral_cuts(poly, samples, widths, stroke, resolved)
         poly = _clip_behind_vertical_partner(poly, samples, stroke, resolved)
         path = _to_path(poly)
         for box in boxes:
@@ -1307,12 +1321,12 @@ def _square_lateral_cuts(
 
     接線に直角の切り口は斜めの直線になり、軸に乗らない。
     """
-    if resolved.skeleton.structure != "bowl" or len(samples) < 2 or len(poly) < 4:
+    if not _arc_ends(stroke, resolved) or len(samples) < 2 or len(poly) < 4:
         return poly
     cuts: list[tuple[float, bool]] = []
     last = len(samples) - 1
     for index, sign, tag in ((0, -1.0, stroke.ends[0]), (last, 1.0, stroke.ends[1])):
-        if tag != "open" or resolved.style.terminals.get(tag) != "flat":
+        if tag not in ("open", "round_end") or resolved.style.terminals.get(tag) != "flat":
             continue
         origin, tangent = samples[index]
         unit = tangent * sign
@@ -1325,15 +1339,23 @@ def _square_lateral_cuts(
         half = widths[index]
         ends = ((origin + normal * half).x, (origin - normal * half).x)
         if outward.x > 0.0:
-            cuts.append((min(ends), True, origin.y))
+            cuts.append((min(ends), True, origin, half))
         else:
-            cuts.append((max(ends), False, origin.y))
+            cuts.append((max(ends), False, origin, half))
     if not cuts:
         return poly
     ring = list(poly)
     if (ring[0] - ring[-1]).length() < 1e-6:
         ring = ring[:-1]
-    for cut_x, keep_left, origin_y in cuts:
+    for cut_x, keep_left, origin, half in cuts:
+        # 端のまわりが切り口を越えないなら、切るものはない。遠い反対側の端を削らない。
+        near = [point for point in ring if (point - origin).length() <= 2.0 * half]
+        if not any(
+            point.x > cut_x + 0.05 if keep_left else point.x < cut_x - 0.05
+            for point in near
+        ):
+            continue
+        origin_y = origin.y
         band = _bulge_band(ring, cut_x, keep_left=keep_left, origin_y=origin_y)
         if band is None:
             ring = _clip_vertical(ring, cut_x, keep_left=keep_left)
@@ -1342,6 +1364,12 @@ def _square_lateral_cuts(
                 ring, cut_x, keep_left=keep_left, y0=band[0], y1=band[1]
             )
     return _drop_close(ring)
+
+
+def _arc_ends(stroke: Stroke, resolved: Resolved) -> bool:
+    """端を弧のまま切る画。碗の字と、枝の字の碗の画。背骨の端は水平にそろえる。"""
+    structure = resolved.skeleton.structure
+    return structure == "bowl" or (structure == "branch" and stroke.role == "bowl")
 
 
 def _band_foot_cuts(
@@ -1391,9 +1419,12 @@ def _band_foot_cuts(
         ring = _clip_horizontal(ring, cut_y, keep_below=outward.y > 0.0)
     ring = _drop_close(ring)
     # 碗に付く脚だけ。延ばした端のサンプルが、切ったあとの直線上に残る。
-    if any(
-        item.role == "bowl" for item in resolved.skeleton.strokes
-    ) and _has_diagonal_foot(resolved):
+    # 碗の画そのものは弧の標本がどれも 1° 未満で曲がるので、落とすと弧が折れ線になる。
+    if (
+        stroke.role != "bowl"
+        and any(item.role == "bowl" for item in resolved.skeleton.strokes)
+        and _has_diagonal_foot(resolved)
+    ):
         ring = _drop_colinear(ring)
     return ring
 
@@ -1544,7 +1575,7 @@ def _diagonal_ends(
         kind = resolved.style.terminals[tag]
         if kind not in _CUT_KINDS + _SERIF_KINDS:
             continue
-        if resolved.skeleton.structure == "bowl" and kind == "flat":
+        if _arc_ends(stroke, resolved) and kind == "flat":
             continue
         origin, tangent = samples[index]
         unit = (tangent * sign).normalized()
@@ -2294,7 +2325,10 @@ def _meet_bar_on_circle(
     near = [point.x for point in ring if abs(point.y - equator) < 40.0]
     if not near:
         return list(contour)
-    seat = max(near) - (frame.x_off + frame.x_scale + half)
+    # 右端は横棒の端が弧の外へ出ることがある。着席は左の弧で測り、右は円に戻す。
+    left = min(near)
+    seat = left - (frame.x_off - half)
+    circle_right = frame.x_off + frame.x_scale + half + seat
     low, high = 0.0, 0.8
     for _ in range(24):
         mid = (low + high) / 2.0
@@ -2305,7 +2339,7 @@ def _meet_bar_on_circle(
     on_circle = [
         index
         for index, point in enumerate(ring)
-        if point.y < top_y - 20.0 and point.x > max(near) - 2.0
+        if point.y < top_y - 20.0 and point.x > circle_right - 8.0
     ]
     if not on_circle:
         return list(contour)
@@ -2322,6 +2356,17 @@ def _meet_bar_on_circle(
     if closed and merged:
         merged.append(merged[0])
     return merged
+
+
+def _fillet_both_waists(points: list[Vec2], pinch: float, reach: float) -> list[Vec2]:
+    """左右の腰の尖りを、同じ接線の凹みでつなぐ。左右を反転して同じ処理を使う。
+
+    標本を細かくして、くびれの折れが弧の標本（2°未満）に収まるようにする。
+    """
+    points = fillet_bowl_waist(points, pinch=pinch, reach=reach, steps=97)
+    mirrored = [Vec2(-point.x, point.y) for point in reversed(points)]
+    mirrored = fillet_bowl_waist(mirrored, pinch=pinch, reach=reach, steps=97)
+    return [Vec2(-point.x, point.y) for point in reversed(mirrored)]
 
 
 def build_glyph(resolved: Resolved) -> GlyphOutline:
@@ -2404,11 +2449,24 @@ def build_glyph(resolved: Resolved) -> GlyphOutline:
         polished = (
             blunt_inner_peak(polished) if crown is fill_crown_saddle else polished
         )
-        if sum(join.type == "bowl_join" for join in resolved.skeleton.joins) >= 2:
+        # 0 は丸めない。上下の山は尖った谷で出会う。
+        reach = resolved.style.metrics.get("waist_reach")
+        if reach != 0.0 and sum(join.type == "bowl_join" for join in resolved.skeleton.joins) >= 2:
             polished = fillet_bowl_waist(
-                polished, pinch=0.08 * resolved.style.cap_height
+                polished,
+                pinch=0.08 * resolved.style.cap_height,
+                reach=None if reach is None else reach * resolved.style.cap_height,
             )
             polished = ease_level_shoulders(polished)
+        closed_bowls = [
+            stroke
+            for stroke in strokes
+            if stroke.role == "bowl" and stroke.closed and not _bowl_joined(stroke, resolved)
+        ]
+        if len(closed_bowls) >= 2:
+            polished = _fillet_both_waists(
+                polished, 0.08 * resolved.style.cap_height, 72.0
+            )
         return polished
 
     mid_y = resolved.style.cap_height / 2.0

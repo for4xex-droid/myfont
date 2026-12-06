@@ -70,3 +70,41 @@ def test_fitted_contours_start_at_the_lowest_point_and_wind(style, glyph):
     outer = max(range(len(areas)), key=lambda index: abs(areas[index]))
     assert areas[outer] > 0.0
     assert all(area < 0.0 for index, area in enumerate(areas) if index != outer)
+
+
+def _near(points, axis, extreme, tol):
+    if axis == 0:
+        return [point for point in points if abs(point[0] - extreme) <= tol]
+    return [point for point in points if abs(point[1] - extreme) <= tol]
+
+
+def test_round_glyphs_keep_one_node_at_each_extremum():
+    """O Q の左右、0 の天地、C の天地に、極点以外の節を溜めない。"""
+    style = load_resolved("O", "modern").style
+    outer = fit_outline(build_glyph(load_resolved("O", "modern")), style)[0].on_curve_points()
+    assert len(outer) == 4
+    q_outer = fit_outline(build_glyph(load_resolved("Q", "modern")), style)[0].on_curve_points()
+    equator = [point for point in q_outer if abs(point[1] - 350.0) < 30.0]
+    assert len(equator) == 2
+    zero = fit_outline(build_glyph(load_resolved("zero", "modern")), style)
+    inner = next(path for path in zero if _area(path.on_curve_points()) < 0.0)
+    crown = inner.on_curve_points()
+    assert len(_near(crown, 1, min(point[1] for point in crown), 18.0)) == 1
+    assert len(_near(crown, 1, max(point[1] for point in crown), 18.0)) == 1
+    pts = fit_outline(build_glyph(load_resolved("C", "modern")), style)[0].on_curve_points()
+    assert len(_near(pts, 1, max(point[1] for point in pts), 12.0)) == 1
+    assert len(_near(pts, 1, min(point[1] for point in pts), 12.0)) == 1
+
+
+def test_s_spine_is_not_a_five_point_cluster():
+    """S の背の内側に、5点が一塊にならない。"""
+    path = fit_outline(build_glyph(load_resolved("S", "modern")), load_resolved("S", "modern").style)[0]
+    points = path.on_curve_points()
+    for point in points:
+        crowd = [
+            other
+            for other in points
+            if abs(other[0] - point[0]) < 90.0 and abs(other[1] - point[1]) < 90.0
+        ]
+        assert len(crowd) < 5
+

@@ -56,6 +56,7 @@ _METRIC_KEYS = frozenset(
         "spine_weight",
         "spine_smooth",
         "upper_bowl",
+        "waist_reach",
     }
 )
 _TERMINALS = frozenset(

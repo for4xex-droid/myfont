@@ -395,7 +395,13 @@ def _level_edge(a: Vec2, b: Vec2) -> bool:
     return dx > 6.0 and abs(b.y - a.y) < dx * 0.05
 
 
-def fillet_bowl_waist(points: list[Vec2], *, pinch: float = 56.0) -> list[Vec2]:
+def fillet_bowl_waist(
+    points: list[Vec2],
+    *,
+    pinch: float = 56.0,
+    reach: float | None = None,
+    steps: int = 17,
+) -> list[Vec2]:
     """右の二つの山の接合を、両端の接線につながる凹の曲線にする。内周は動かさない。
 
     区間は高さで取る。サンプル数が変わっても同じ高さになる。
@@ -434,7 +440,8 @@ def fillet_bowl_waist(points: list[Vec2], *, pinch: float = 56.0) -> list[Vec2]:
 
     # 尖った谷は先端だけ丸める。長く取ると山の曲線を弦が横切る。
     corner = abs(_turn(pts[(waist_at - 1) % n], waist, pts[(waist_at + 1) % n]))
-    reach = _TIP_REACH if rounding or corner >= 40.0 else 64.0
+    auto = _TIP_REACH if rounding or corner >= 40.0 else 64.0
+    reach = auto if reach is None else reach
 
     def crossing(y: float) -> tuple[int, float, Vec2] | None:
         best: tuple[float, int, float, Vec2] | None = None
@@ -486,8 +493,8 @@ def fillet_bowl_waist(points: list[Vec2], *, pinch: float = 56.0) -> list[Vec2]:
         c1 = origin + into * handle
         c2 = finish - out * handle
         samples: list[Vec2] = []
-        for index in range(1, 17):
-            t = index / 17.0
+        for index in range(1, steps):
+            t = index / float(steps)
             u = 1.0 - t
             samples.append(
                 origin * (u**3)

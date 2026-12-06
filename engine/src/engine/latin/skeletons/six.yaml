@@ -3,24 +3,27 @@ unicode: 0x0036
 structure: branch
 groups: [round]
 strokes:
-  - id: bowl
-    closed: true
+  - id: hook
+    # 右上の端から左へ巻いて降り、碗の左の極へ同じ接線で入る。棒にしない。
     knots:
-      - [0.50, 0.00, smooth]
-      - [1.00, 0.25, smooth]
-      - [0.50, 0.50, smooth]
-      - [0.00, 0.25, smooth]
+      - [0.84, 0.90, smooth, 150]
+      - [0.50, 1.00, smooth, 180]
+      - [0.10, 0.70, smooth, 252]
+      - [0.00, 0.344, smooth, 270]
+    tension: 1.0
+    role: bowl
+    ends: {start: round_end, end: none}
+  - id: bowl
+    # 下の碗は天地の 0.64 まで。左の極から反時計回りに一周する。
+    knots:
+      - [0.00, 0.32, smooth, 270]
+      - [0.50, 0.00, smooth, 0]
+      - [1.00, 0.32, smooth, 90]
+      - [0.50, 0.64, smooth, 180]
+      - [0.00, 0.32, smooth, 270]
     tension: 1.0
     role: bowl
     ends: {start: none, end: none}
-  - id: arc
-    # 暫定。碗の天からキャップの平切りへ。穴には入れない。
-    knots:
-      - [0.50, 0.50, line]
-      - [0.42, 1.00, line]
-    tension: 1.0
-    role: thick
-    ends: {start: none, end: foot}
 joins: []
 sides: {left: round, right: round}
 expect: {contours: 2, holes: 1}

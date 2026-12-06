@@ -4,15 +4,16 @@ structure: branch
 groups: [round]
 strokes:
   - id: body
-    # 暫定。弧と斜画は一本。角で留め、両縁がそこで折れる。
+    # 左の端から天を越えて右肩で丸まり、まっすぐ左下へ降りて、底の横画の左端の中で終わる。
+    # 右肩の極から足までは一本の緩い弧。直線と弧を継ぐと、当てはめが継ぎ目で割れる。
     knots:
-      - [0.10, 0.50, smooth]
-      - [0.50, 1.00, smooth]
-      - [0.85, 0.55, corner, -100]
-      - [0.70, 0.00, line]
+      - [0.03, 0.73, smooth, 62]
+      - [0.48, 1.00, smooth, 0]
+      - [0.94, 0.76, smooth, 270]
+      - [0.19, 0.05, smooth, 222]
     tension: 1.0
     role: bowl
-    ends: {start: none, end: foot}
+    ends: {start: round_end, end: foot}
   - id: base
     knots: [[0.00, 0.00, line], [1.00, 0.00, line]]
     role: arm

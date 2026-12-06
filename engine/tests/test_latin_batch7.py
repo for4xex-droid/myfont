@@ -28,7 +28,7 @@ _NAMES = {
     "8": "eight",
     "9": "nine",
 }
-_HOLES = {"1": 0, "2": 0, "3": 0, "4": 0, "5": 0, "6": 1, "7": 0, "8": 2, "9": 1}
+_HOLES = {"1": 0, "2": 0, "3": 0, "4": 1, "5": 0, "6": 1, "7": 0, "8": 2, "9": 1}
 _FLOOR = 2500.0
 
 
@@ -154,18 +154,23 @@ def test_digit_has_no_reverse_bend_or_spare_node(ch):
             > 0.0
             else -1.0
         )
-        # 2° を少し超えて角の角度未満の逆折れは白鳥の首。角の角度以上は角で、残してよい。
-        corner = float(resolved.style.curve["corner_deg"])
+        # 2° から 70°。1° 前後は弧の標本（C も同じ）。天井は corner の 30° ではなく、以前の 70°。
         mild = []
         count = len(ring)
         for index, turn in enumerate(_turns(ring)):
-            if not (2.0 < abs(turn) < corner and turn * sign < 0.0):
+            if not (2.0 < abs(turn) < 70.0 and turn * sign < 0.0):
                 continue
             prev = ring[index - 1]
             point = ring[index]
             nxt = ring[(index + 1) % count]
             # 2 UPM 未満の辺は、弧の標本が作る折れ。見える裂け目ではない。
             if min((point - prev).length(), (nxt - point).length()) < 2.0:
+                continue
+            # 別の画の、水平か垂直のまっすぐな縁へ入る点は、画のつなぎ目の角。揺れではない。
+            if any(
+                (edge.length() >= 20.0 and min(abs(edge.x), abs(edge.y)) < 0.5)
+                for edge in (point - prev, nxt - point)
+            ):
                 continue
             mild.append(turn)
         assert mild == []
@@ -227,170 +232,85 @@ def test_one_flag_stays_left_of_the_stem_and_drops():
     assert max(point.y for point in ink) <= _CAP + 0.5
 
 
-def test_two_diagonal_is_one_straight_stem():
-    """斜画の両縁は、基線の腕から弧まで、折れも段も無い一本の直線。太さは幹。"""
-    paths = _fitted("2")
-    points = [point for path in paths for point in path.on_curve_points()]
-    # 腕の天と弧のあいだに、斜画の途中の節が無い。
-    between = [
-        point for point in points if 140.0 < point[1] < 330.0 and point[0] > 220.0
-    ]
-    assert between == []
-    # 腕の天で斜画が始まる二つの点と、弧に当たる点。二本の直線のあいだの幅。
-    tops = sorted(
-        (point for point in points if 70.0 < point[1] < 100.0),
-        key=lambda point: point[0],
-    )
-    assert len(tops) >= 4
-    inner0, outer0 = tops[1], tops[-2]
-    above = [point for point in points if point[1] > 350.0 and point[0] > 250.0]
-    outer1 = min(
-        above, key=lambda point: math.hypot(point[0] - outer0[0], point[1] - outer0[1])
-    )
-    run = math.hypot(outer1[0] - outer0[0], outer1[1] - outer0[1])
-    assert run > 50.0
-    cross = abs(
-        (inner0[0] - outer0[0]) * (outer1[1] - outer0[1])
-        - (inner0[1] - outer0[1]) * (outer1[0] - outer0[0])
-    )
-    assert cross / run == pytest.approx(91.0, abs=2.0)
-
-
-def _filled(ring, x: float, y: float) -> bool:
-    inside = False
-    count = len(ring)
-    for index, start in enumerate(ring):
-        end = ring[(index + 1) % count]
-        if (start.y > y) == (end.y > y) or abs(end.y - start.y) < 1e-12:
-            continue
-        cross = start.x + (y - start.y) / (end.y - start.y) * (end.x - start.x)
-        if x < cross:
-            inside = not inside
-    return inside
-
-
-def _diagonal_miters(ring):
-    """斜画の長い縁が弧に当たる点。斜辺は下の腕へ向かい、端は弧側。"""
-    count = len(ring)
-    found = []
-    for index, point in enumerate(ring):
-        if not 250.0 < point.y < 620.0:
-            continue
-        prev = ring[index - 1]
-        nxt = ring[(index + 1) % count]
-        v1x, v1y = point.x - prev.x, point.y - prev.y
-        v2x, v2y = nxt.x - point.x, nxt.y - point.y
-        inbound, outbound = math.hypot(v1x, v1y), math.hypot(v2x, v2y)
-        if inbound < 1e-6 or outbound < 1e-6:
-            continue
-        down_in = inbound >= 120.0 and prev.y < point.y - 40.0
-        down_out = outbound >= 120.0 and nxt.y < point.y - 40.0
-        if not down_in and not down_out:
-            continue
-        turn = math.degrees(math.atan2(v1x * v2y - v1y * v2x, v1x * v2x + v1y * v2y))
-        found.append((index, turn, down_in))
-    return found
-
-
-def _miter_gap(ring, index: int) -> float:
-    """斜辺と弧が一つの点で会わなければ、そのあいだの距離。"""
-    count = len(ring)
-    point = ring[index]
-    gap = 0.0
-    for step in (1, -1):
-        mid = ring[(index + step) % count]
-        far = ring[(index + 2 * step) % count]
-        near = math.hypot(mid.x - point.x, mid.y - point.y)
-        span = math.hypot(far.x - mid.x, far.y - mid.y)
-        if near < 1e-6 or near > 80.0 or span < 1e-6:
-            continue
-        v1x, v1y = mid.x - point.x, mid.y - point.y
-        v2x, v2y = far.x - mid.x, far.y - mid.y
-        turn = abs(
-            math.degrees(math.atan2(v1x * v2y - v1y * v2x, v1x * v2x + v1y * v2y))
-        )
-        if turn > 70.0:
-            gap = max(gap, math.hypot(far.x - point.x, far.y - point.y))
-    return gap
-
-
-def _miter_probe(ring, index: int) -> tuple[float, float]:
-    """留めのすぐ内側。輪郭が反時計回りなら進行方向の左。"""
-    count = len(ring)
-    point = ring[index]
-    prev = ring[index - 1]
-    nxt = ring[(index + 1) % count]
-    ix, iy = point.x - prev.x, point.y - prev.y
-    ox, oy = nxt.x - point.x, nxt.y - point.y
-    il, ol = math.hypot(ix, iy), math.hypot(ox, oy)
-    ix, iy, ox, oy = ix / il, iy / il, ox / ol, oy / ol
-    area = sum(
-        ring[i].x * ring[(i + 1) % count].y - ring[(i + 1) % count].x * ring[i].y
-        for i in range(count)
-    )
-    side = 1.0 if area > 0.0 else -1.0
-    nx = (-iy + -oy) * side
-    ny = (ix + ox) * side
-    length = math.hypot(nx, ny) or 1.0
-    return point.x + nx / length * 3.0, point.y + ny / length * 3.0
-
-
-def test_two_diagonal_meets_the_arc_at_a_miter():
-    """斜画と弧は一本の画の角で留まる。両縁の折れは 30° 以上で、あいだに白の三角は無い。"""
+def test_two_descends_smoothly_to_the_left_of_the_base():
+    """右肩から滑らかに左下へ降り、底の横画の左寄りに入る。右肩に折れ角は無い。"""
     outline = _built("2")
     assert outline.contour_count == 1
-    ring = _ring(outline.contours[0])
-    miters = _diagonal_miters(ring)
-    assert len(miters) == 2
-    corner = float(_resolved("2").style.curve["corner_deg"])
-    for index, turn, _down in miters:
-        assert abs(turn) >= corner
-        assert _miter_gap(ring, index) <= 0.5
-        probe = _miter_probe(ring, index)
-        assert _filled(ring, *probe)
+    ink = [point for contour in outline.contours for point in contour]
+    shoulder = max((point for point in ink if point.y > 0.62 * _CAP), key=lambda point: point.x)
+    mid = max(
+        (point for point in ink if 0.22 * _CAP < point.y < 0.42 * _CAP),
+        key=lambda point: point.x,
+    )
+    assert mid.x < shoulder.x - 40.0
+    left = min(point.x for point in ink)
+    right = max(point.x for point in ink)
+    near_base = [point for point in ink if 30.0 < point.y < 110.0]
+    assert near_base
+    assert min(point.x for point in near_base) < left + 0.45 * (right - left)
+    outer = _ring(outline.contours[0])
+    count = len(outer)
+    for index, point in enumerate(outer):
+        if point.y < 0.55 * _CAP or point.x < shoulder.x - 80.0:
+            continue
+        prev, nxt = outer[index - 1], outer[(index + 1) % count]
+        turn = abs(_turns([prev, point, nxt])[1])
+        assert turn < 45.0
 
 
-def test_four_junction_has_no_gap():
-    """斜画と横棒と幹の内縁は一点で会い、その高さの水平断面に隙間が無い。"""
+def test_four_closes_a_triangle():
+    """縦画の天から斜線が左下へ走り、横画の左端と三角形の穴を作る。横画は縦画より右へ出る。"""
     outline = _built("4")
-    assert outline.contour_count == 1
+    assert outline.contour_count == 2
+    assert outline.hole_count == 1
+    hole = _ring(next(contour for contour, flag in zip(outline.contours, outline.holes) if flag))
+    top = max(hole, key=lambda point: point.y)
+    left = min(hole, key=lambda point: point.x)
+    assert top.y > 0.72 * _CAP
+    assert top.x > left.x + 40.0
+    ys = [point.y for contour in outline.contours for point in contour]
+    assert max(ys) == pytest.approx(_CAP, abs=1.5)
+    assert min(ys) == pytest.approx(0.0, abs=1.5)
+    stem = max(_runs(outline, _CAP * 0.15), key=lambda run: run[0])
+    bar = max(_runs(outline, 0.42 * _CAP), key=lambda run: run[1] - run[0])
+    assert bar[1] > stem[1] + 4.0
+
+
+def test_five_stem_stops_and_the_belly_flares():
+    """短い縦画はキャップの 0.55 前後で止まり、そこから腹が右へ張る。"""
+    outline = _built("5")
     assert outline.hole_count == 0
-    points = [point for path in _fitted("4") for point in path.on_curve_points()]
-    stem_left = min(point[0] for point in points if point[1] <= 1.0)
-    # 横棒の天は幹の左縁まで届く。届かないと、斜画とのあいだに白が残る。
-    arm_top = [
-        point
-        for point in points
-        if 0.42 * _CAP + 20.0 < point[1] < 0.42 * _CAP + 60.0
-        and point[0] < stem_left + 5.0
-    ]
-    assert arm_top
-    assert max(point[0] for point in arm_top) == pytest.approx(stem_left, abs=1.0)
-    runs = _runs(outline, 0.42 * _CAP)
-    assert len(runs) == 1
+    cap_run = max(_runs(outline, 0.9 * _CAP), key=lambda run: run[1] - run[0])
+    left = cap_run[0]
+    ink = [point for contour in outline.contours for point in contour]
+    edge = [point.y for point in ink if point.x <= left + 6.0]
+    assert edge
+    assert 0.42 * _CAP < min(edge) < 0.70 * _CAP
+    belly = min(run[0] for run in _runs(outline, 0.32 * _CAP))
+    assert belly > left + 25.0
 
 
-def test_five_outer_left_is_one_vertical():
-    """横棒の左端と幹の外縁は同じ垂直線。途中で横に段が無い。"""
-    points = [point for path in _fitted("5") for point in path.on_curve_points()]
-    cap_points = [point for point in points if point[1] >= _CAP - 1.0]
-    assert cap_points
-    left = min(point[0] for point in cap_points)
-    # キャップから碗が右へ曲がるまで、左のオンカーブ点は同じ x。横へ段を踏まない。
-    edge = [point for point in points if point[1] >= 250.0 and point[0] <= left + 2.0]
-    assert len(edge) >= 2
-    assert max(point[0] for point in edge) - min(point[0] for point in edge) <= 1.0
-    jog = [
-        point
-        for point in points
-        if abs(point[1] - min(item[1] for item in edge)) <= 2.0
-        and point[0] <= left + 20.0
-    ]
-    assert max(point[0] for point in jog) - min(point[0] for point in jog) <= 1.0
+def test_five_belly_turns_back_to_the_left():
+    """腹は右で丸まり、底を回って左下の開いた端で終わる。四分円で止めない。"""
+    outline = _built("5")
+    ink = [point for contour in outline.contours for point in contour]
+    left = min(point.x for point in ink)
+    right = max(point.x for point in ink)
+    low = _runs(outline, 0.15 * _CAP)
+    assert len(low) == 2
+    assert low[0][0] < left + 0.25 * (right - left)
+    right_side = max(run[1] for run in _runs(outline, 0.32 * _CAP))
+    assert right_side > right - 2.0
 
 
 def test_three_pinches_at_the_waist():
+    """右の背は上下の弧が合った一本で、内側を縦の直線で塞がない。"""
     outline = _built("3")
+    assert outline.contour_count == 1
+    assert outline.hole_count == 0
+    assert len(_runs(outline, 0.62 * _CAP)) == 1
+    assert len(_runs(outline, 0.38 * _CAP)) == 1
+    assert len(_runs(outline, 0.50 * _CAP)) == 1
 
     def right(y: float) -> float:
         runs = _runs(outline, y)
@@ -401,22 +321,19 @@ def test_three_pinches_at_the_waist():
     assert right(0.30 * _CAP) > right(0.50 * _CAP) + 12.0
 
 
-def test_four_arm_is_not_the_bar_height():
-    outline = _built("4")
+def test_three_arm_reaches_about_two_fifths_of_the_width():
+    """中央の腕は左へ伸び、先は字幅のおよそ 35–45%。縦の塞ぎは無い。"""
+    outline = _built("3")
     assert outline.hole_count == 0
-    ys = [point.y for contour in outline.contours for point in contour]
-    assert max(ys) == pytest.approx(_CAP, abs=1.0)
-    assert min(ys) == pytest.approx(0.0, abs=1.0)
-    # 左では斜画がキャップ側にあり、この高さにある墨は横棒だけ。
-    left = min(point.x for contour in outline.contours for point in contour)
-    probe = left + 55.0
-    band = [
-        y
-        for y in range(180, 460)
-        if any(a <= probe <= b for a, b in _runs(outline, float(y)))
-    ]
-    assert band
-    assert (min(band) + max(band)) / 2.0 == pytest.approx(0.42 * _CAP, abs=4.0)
+    ink = [point for contour, flag in zip(outline.contours, outline.holes) if not flag for point in contour]
+    left = min(point.x for point in ink)
+    right = max(point.x for point in ink)
+    runs = _runs(outline, 0.50 * _CAP)
+    assert len(runs) == 1
+    tip = (runs[0][0] - left) / (right - left)
+    assert 0.35 <= tip <= 0.45
+
+
 
 
 def test_seven_has_no_crossbar_and_stays_on_the_metrics():
@@ -463,14 +380,22 @@ def test_six_and_nine_holes_sit_on_opposite_sides():
     assert max(centers) > _CAP * 0.5 + 20.0
 
 
-def test_eight_bowls_have_the_same_width():
+def test_eight_shares_one_waist_and_a_smaller_upper_bowl():
+    """腰は横画1本。上の碗は下より少し小さい。"""
     outline = _built("8")
+    assert outline.hole_count == 2
+    holes = [_ring(contour) for contour, flag in zip(outline.contours, outline.holes) if flag]
 
-    def span(y: float) -> float:
-        runs = _runs(outline, y)
-        return max(run[1] for run in runs) - min(run[0] for run in runs)
+    def width(hole) -> float:
+        xs = [point.x for point in hole]
+        return max(xs) - min(xs)
 
-    assert span(0.75 * _CAP) == pytest.approx(span(0.25 * _CAP), abs=4.0)
+    upper = max(holes, key=lambda hole: sum(point.y for point in hole))
+    lower = min(holes, key=lambda hole: sum(point.y for point in hole))
+    assert width(lower) * 0.85 < width(upper) < width(lower) - 8.0
+    stem = _resolved("8").style.pen.stem * _CAP
+    gap = min(point.y for point in upper) - max(point.y for point in lower)
+    assert gap == pytest.approx(stem, abs=10.0)
 
 
 def test_nine_outline_matches_six_rotated():

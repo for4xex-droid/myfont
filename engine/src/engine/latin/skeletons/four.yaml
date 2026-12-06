@@ -4,19 +4,19 @@ structure: branch
 groups: [straight]
 strokes:
   - id: stem
-    knots: [[0.86, 0.00, line], [0.86, 1.00, line]]
+    knots: [[0.74, 0.00, line], [0.74, 1.00, line]]
     role: thick
     ends: {start: foot, end: foot}
   - id: arm
-    # 暫定。中心はキャップの 0.42。天も地も幹の中まで入る。
-    knots: [[0.00, 0.42, line], [0.86, 0.42, line]]
+    # 中心はキャップの 0.42。右端は縦画より少し出る。
+    knots: [[0.00, 0.42, line], [0.90, 0.42, line]]
     role: thick
     ends: {start: none, end: none}
   - id: diag
-    # 暫定。下の縁が、横棒の天と幹の左縁の交点で終わる。
-    knots: [[0.42, 1.00, line], [0.86, 0.50, line]]
+    # 縦画の天（キャップ）から、横画の左端へ。三角形の穴を閉じる。
+    knots: [[0.62, 1.00, line], [0.16, 0.42, line]]
     role: thick
     ends: {start: foot, end: none}
 joins: []
 sides: {left: diagonal, right: straight}
-expect: {contours: 1, holes: 0}
+expect: {contours: 2, holes: 1}
