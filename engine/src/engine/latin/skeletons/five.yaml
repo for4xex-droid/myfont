@@ -1,0 +1,26 @@
+glyph: "5"
+unicode: 0x0035
+structure: branch
+groups: [round]
+strokes:
+  - id: bar
+    knots: [[0.00, 1.00, line], [0.72, 1.00, line]]
+    role: arm
+    ends: {start: open, end: open}
+  - id: stem
+    # 暫定。左縁は横棒の左端と同じ垂直線。下端は碗の中に入る。
+    knots: [[0.08, 1.00, line], [0.08, 0.58, line]]
+    role: thick
+    ends: {start: foot, end: none}
+  - id: bowl
+    # 暫定。下の碗は一つの弧。肩に節を残さない。
+    knots:
+      - [0.08, 0.50, smooth, -90]
+      - [0.48, 0.00, smooth]
+      - [0.96, 0.32, smooth, 90]
+    tension: 0.944
+    role: bowl
+    ends: {start: none, end: round_end}
+joins: []
+sides: {left: straight, right: round}
+expect: {contours: 1, holes: 0}

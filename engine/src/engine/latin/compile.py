@@ -15,6 +15,7 @@ from pathops import op as path_op
 
 from engine.curve_fit import ContourPath
 from engine.latin.build import build_glyph
+from engine.latin.glyphset import REQUIRED_CHARS, glyph_name
 from engine.latin.load import load_resolved, load_style, styles_dir
 from engine.latin.outline import fit_outline
 from engine.latin.ufo import FAMILY_NAMES, write_ufo
@@ -49,14 +50,20 @@ def file_stem(style_name: str) -> str:
     return FAMILY_NAMES[style_name].replace(" ", "") + "-Regular"
 
 
+def skeleton_name(name: str) -> str:
+    """収録文字なら AGL の骨格名。すでに骨格名ならそのまま。"""
+    if name in REQUIRED_CHARS:
+        return glyph_name(name)
+    return name
+
+
 def build_style(
     style_name: str, *, glyphs: tuple[str, ...] = PILOT, out_dir: Path | None = None
 ) -> dict[str, Path]:
     style = load_style(styles_dir() / f"{style_name}.yaml")
     records = []
     for name in glyphs:
-        skeleton_name = "zero" if name == "0" else name
-        resolved = load_resolved(skeleton_name, style_name)
+        resolved = load_resolved(skeleton_name(name), style_name)
         outline = build_glyph(resolved)
         records.append(
             (

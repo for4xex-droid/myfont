@@ -720,6 +720,15 @@ def _fit_bowls(resolved: Resolved) -> tuple[dict[str, _Frame], float]:
             else:
                 lo = 0.0
         target_y = (lo, hi)
+        # 上だけ、または下だけの碗は、天地いっぱいへ引き伸ばさない。
+        # 外の頂は丸のオーバーシュート、内側は中心をまたいで隣の画と重なる。
+        if not _bowl_joined(group[0], resolved):
+            knot_y = [knot.y for stroke in group for knot in stroke.knots]
+            overlap = resolved.pen.stem * cap * 0.80
+            if min(knot_y) >= 0.45:
+                target_y = (cap * 0.5 - overlap, target_y[1])
+            elif max(knot_y) <= 0.55:
+                target_y = (target_y[0], cap * 0.5 + overlap)
         frame = _plain_frame(group[0], resolved)
         closed = group[0].closed
         target_x = None
@@ -1357,7 +1366,7 @@ def _band_foot_cuts(
         if unit.length() < 1e-9:
             continue
         outward = unit.normalized()
-        if abs(outward.y) < 0.5 or abs(outward.x) < 0.05:
+        if abs(outward.y) < 0.25 or abs(outward.x) < 0.05:
             continue
         cuts.append((index, origin.y, outward))
     if not cuts:
@@ -1539,7 +1548,7 @@ def _diagonal_ends(
             continue
         origin, tangent = samples[index]
         unit = (tangent * sign).normalized()
-        if abs(unit.y) < 0.5 or abs(unit.x) < 0.05:
+        if abs(unit.y) < 0.25 or abs(unit.x) < 0.05:
             continue
         found.append((index, kind, origin, unit, widths[index]))
     return found

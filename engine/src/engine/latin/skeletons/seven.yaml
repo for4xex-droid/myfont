@@ -1,0 +1,16 @@
+glyph: "7"
+unicode: 0x0037
+structure: branch
+groups: [straight]
+strokes:
+  - id: bar
+    knots: [[0.00, 1.00, line], [1.00, 1.00, line]]
+    role: arm
+    ends: {start: open, end: open}
+  - id: diag
+    knots: [[0.95, 1.00, line], [0.55, 0.00, line]]
+    role: thick
+    ends: {start: foot, end: foot}
+joins: []
+sides: {left: diagonal, right: straight}
+expect: {contours: 1, holes: 0}

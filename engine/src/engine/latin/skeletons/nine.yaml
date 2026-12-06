@@ -1,0 +1,27 @@
+glyph: "9"
+unicode: 0x0039
+structure: branch
+groups: [round]
+strokes:
+  - id: bowl
+    # 6 の碗を、単位座標で 180° 回したもの。
+    closed: true
+    knots:
+      - [1.00, 0.75, smooth]
+      - [0.50, 0.50, smooth]
+      - [0.00, 0.75, smooth]
+      - [0.50, 1.00, smooth]
+    tension: 1.0
+    role: bowl
+    ends: {start: none, end: none}
+  - id: arc
+    # 6 の弧を、同じ回転で基線の平切りへ下ろす。
+    knots:
+      - [0.532, 0.00, line]
+      - [0.452, 0.50, line]
+    tension: 1.0
+    role: thick
+    ends: {start: foot, end: none}
+joins: []
+sides: {left: round, right: round}
+expect: {contours: 2, holes: 1}

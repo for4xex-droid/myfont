@@ -1,0 +1,22 @@
+glyph: "4"
+unicode: 0x0034
+structure: branch
+groups: [straight]
+strokes:
+  - id: stem
+    knots: [[0.86, 0.00, line], [0.86, 1.00, line]]
+    role: thick
+    ends: {start: foot, end: foot}
+  - id: arm
+    # 暫定。中心はキャップの 0.42。天も地も幹の中まで入る。
+    knots: [[0.00, 0.42, line], [0.86, 0.42, line]]
+    role: thick
+    ends: {start: none, end: none}
+  - id: diag
+    # 暫定。下の縁が、横棒の天と幹の左縁の交点で終わる。
+    knots: [[0.42, 1.00, line], [0.86, 0.50, line]]
+    role: thick
+    ends: {start: foot, end: none}
+joins: []
+sides: {left: diagonal, right: straight}
+expect: {contours: 1, holes: 0}

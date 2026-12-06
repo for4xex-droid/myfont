@@ -1,0 +1,29 @@
+glyph: "8"
+unicode: 0x0038
+structure: bowl
+# 閉じた碗を round に入れると bowl_ratio で幹より太る。ここは幹の 91 のまま。
+groups: []
+strokes:
+  - id: upper
+    closed: true
+    knots:
+      - [0.50, 1.00, smooth]
+      - [1.00, 0.75, smooth]
+      - [0.50, 0.50, smooth]
+      - [0.00, 0.75, smooth]
+    tension: 1.0
+    role: bowl
+    ends: {start: none, end: none}
+  - id: lower
+    closed: true
+    knots:
+      - [0.50, 0.00, smooth]
+      - [1.00, 0.25, smooth]
+      - [0.50, 0.50, smooth]
+      - [0.00, 0.25, smooth]
+    tension: 1.0
+    role: bowl
+    ends: {start: none, end: none}
+joins: []
+sides: {left: round, right: round}
+expect: {contours: 3, holes: 2}

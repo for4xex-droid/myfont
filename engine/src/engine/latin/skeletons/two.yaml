@@ -1,0 +1,22 @@
+glyph: "2"
+unicode: 0x0032
+structure: branch
+groups: [round]
+strokes:
+  - id: body
+    # 暫定。弧と斜画は一本。角で留め、両縁がそこで折れる。
+    knots:
+      - [0.10, 0.50, smooth]
+      - [0.50, 1.00, smooth]
+      - [0.85, 0.55, corner, -100]
+      - [0.70, 0.00, line]
+    tension: 1.0
+    role: bowl
+    ends: {start: none, end: foot}
+  - id: base
+    knots: [[0.00, 0.00, line], [1.00, 0.00, line]]
+    role: arm
+    ends: {start: open, end: open}
+joins: []
+sides: {left: round, right: round}
+expect: {contours: 1, holes: 0}

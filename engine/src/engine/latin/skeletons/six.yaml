@@ -1,0 +1,26 @@
+glyph: "6"
+unicode: 0x0036
+structure: branch
+groups: [round]
+strokes:
+  - id: bowl
+    closed: true
+    knots:
+      - [0.50, 0.00, smooth]
+      - [1.00, 0.25, smooth]
+      - [0.50, 0.50, smooth]
+      - [0.00, 0.25, smooth]
+    tension: 1.0
+    role: bowl
+    ends: {start: none, end: none}
+  - id: arc
+    # 暫定。碗の天からキャップの平切りへ。穴には入れない。
+    knots:
+      - [0.50, 0.50, line]
+      - [0.42, 1.00, line]
+    tension: 1.0
+    role: thick
+    ends: {start: none, end: foot}
+joins: []
+sides: {left: round, right: round}
+expect: {contours: 2, holes: 1}

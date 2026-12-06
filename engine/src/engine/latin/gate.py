@@ -270,6 +270,47 @@ def _bottom_overshoot(outline: GlyphOutline, limit: float) -> float:
     return below
 
 
+def _round_band_limits(resolved, limit: float) -> tuple[float, float]:
+    """丸の碗でも、足や基準線の腕がある側は平ら。その側に碗の頂があれば丸のまま。"""
+    skeleton = resolved.skeleton
+    joined = {join.a for join in skeleton.joins if join.type == "bowl_join"}
+    flat: set[str] = set()
+    crowns: set[str] = set()
+    for stroke in skeleton.strokes:
+        for index, tag in ((0, stroke.ends[0]), (-1, stroke.ends[1])):
+            side = "top" if stroke.knots[index].y >= 0.5 else "bottom"
+            if tag == "foot":
+                flat.add(side)
+        if stroke.role == "arm":
+            ys = [knot.y for knot in stroke.knots]
+            if max(ys) - min(ys) <= 1e-4:
+                if ys[0] >= 1.0 - 1e-4:
+                    flat.add("top")
+                elif ys[0] <= 1e-4:
+                    flat.add("bottom")
+        if stroke.role != "bowl" or stroke.id in joined:
+            continue
+        feet = set()
+        if stroke.ends[0] == "foot":
+            feet.add(0)
+        if stroke.ends[1] == "foot":
+            feet.add(len(stroke.knots) - 1)
+        for index, knot in enumerate(stroke.knots):
+            if index in feet:
+                continue
+            if knot.y >= 0.98:
+                crowns.add("top")
+            if knot.y <= 0.02:
+                crowns.add("bottom")
+
+    def pick(side: str) -> float:
+        if side in crowns:
+            return limit
+        return 0.0
+
+    return pick("top"), pick("bottom")
+
+
 def overshoot_violations(outline: GlyphOutline, resolved) -> list[str]:
     """G-O。墨のはみ出しが、様式の値から 1 UPM を超えた字を返す。"""
     _left, ymin, _right, ymax = _box(outline)
@@ -278,6 +319,15 @@ def overshoot_violations(outline: GlyphOutline, resolved) -> list[str]:
     kind, limit = overshoot_limit(resolved)
     if kind == "round":
         below = _bottom_overshoot(outline, limit)
+        top_limit, bottom_limit = _round_band_limits(resolved, limit)
+        return [
+            f"{kind}の{label} {value:.1f} が帯 {want:.1f} の外"
+            for label, value, want in (
+                ("上", above, top_limit),
+                ("下", below, bottom_limit),
+            )
+            if abs(value - want) > _OVERSHOOT_TOL
+        ]
     if kind == "apex":
         bands = _apex_bands(resolved.skeleton)
         found = []

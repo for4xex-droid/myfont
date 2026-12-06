@@ -624,8 +624,10 @@ def fit_outline(outline: GlyphOutline, style: Style) -> tuple[ContourPath, ...]:
             if tight is not None:
                 refit = _post(tight, points, curve, hole=hole, line_tol=line_tol)
                 error = hausdorff_path_to_polyline(refit, points)
+                # 節点が予算を超えるときだけ、通常の許容（max_error + 0.75）で
+                # 点の少ない当てはめに替える。予算内の字はここを通らない。
                 if (
-                    error <= float(curve["max_error"])
+                    error <= limit
                     and len(refit.on_curve_points()) <= budget
                     and _reject(refit, points, limit, outline.glyph) is None
                 ):

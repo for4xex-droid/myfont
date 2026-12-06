@@ -1,0 +1,17 @@
+glyph: "1"
+unicode: 0x0031
+structure: branch
+groups: [straight]
+strokes:
+  - id: stem
+    knots: [[0.90, 0.00, line], [0.90, 1.00, line]]
+    role: thick
+    ends: {start: foot, end: foot}
+  - id: flag
+    # 暫定。旗は幹の天から左下だけ。長さはキャップの 0.35、先はキャップより 160 低い。
+    knots: [[0.80, 1.00, line], [0.169, 0.771, line]]
+    role: thick
+    ends: {start: foot, end: none}
+joins: []
+sides: {left: diagonal, right: straight}
+expect: {contours: 1, holes: 0}

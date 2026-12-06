@@ -1,0 +1,29 @@
+glyph: "3"
+unicode: 0x0033
+structure: branch
+groups: [round]
+strokes:
+  - id: upper
+    knots:
+      - [0.22, 0.78, smooth]
+      - [0.55, 1.00, smooth]
+      - [1.00, 0.47, smooth]
+    tension: 1.0
+    role: bowl
+    ends: {start: open, end: none}
+  - id: lower
+    knots:
+      - [1.00, 0.53, smooth]
+      - [0.55, 0.00, smooth]
+      - [0.22, 0.22, smooth]
+    tension: 1.0
+    role: bowl
+    ends: {start: none, end: open}
+  - id: waist
+    # 暫定。上下の弧の右端を、この縦の幹でつなぐ。
+    knots: [[1.00, 0.28, line], [1.00, 0.72, line]]
+    role: thick
+    ends: {start: none, end: none}
+joins: []
+sides: {left: open, right: round}
+expect: {contours: 1, holes: 0}
