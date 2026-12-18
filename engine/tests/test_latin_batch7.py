@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import math
 import tempfile
+from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
 
 import pytest
 
 from engine.curve_fit import _polyline_extrema, detect_corners
+from engine.geometry import Vec2
 from engine.latin.build import build_glyph
 from engine.latin.compile import build_style, skeleton_name
 from engine.latin.gate import overshoot_violations
@@ -138,10 +140,27 @@ def test_digit_is_one_piece_with_the_right_holes(ch):
     assert min(point.y for contour in outline.contours for point in contour) >= -14.0
 
 
-@pytest.mark.parametrize("ch", tuple(_NAMES))
-def test_digit_has_no_reverse_bend_or_spare_node(ch):
-    resolved = _resolved(ch)
-    outline = build_glyph(resolved)
+def _two_base_edge(resolved, outline):
+    """2 の土台の左上から斜画の左縁との交点まで。合成前の二画から求める。"""
+    body, base = resolved.skeleton.strokes
+
+    def alone(stroke):
+        skeleton = replace(resolved.skeleton, strokes=(stroke,))
+        return build_glyph(replace(resolved, skeleton=skeleton))
+
+    arm = alone(base).contours[0]
+    top = max(p.y for p in arm)
+    left = min(p.x for p in arm)
+    curve = alone(body)
+    # 各画を単独で組むと墨の左端が揃う。右端の肩を基準に斜画の位置を戻す。
+    dx = max(p.x for p in outline.contours[0]) - max(p.x for p in curve.contours[0])
+    x = _runs(curve, top)[0][0] + dx
+    return Vec2(left, top), Vec2(x, top)
+
+
+def _reverse_bends(outline, resolved):
+    base = _two_base_edge(resolved, outline) if outline.glyph == "2" else None
+    mild = []
     for contour in outline.contours:
         ring = _ring(contour)
         sign = (
@@ -155,7 +174,6 @@ def test_digit_has_no_reverse_bend_or_spare_node(ch):
             else -1.0
         )
         # 2° から 70°。1° 前後は弧の標本（C も同じ）。天井は corner の 30° ではなく、以前の 70°。
-        mild = []
         count = len(ring)
         for index, turn in enumerate(_turns(ring)):
             if not (2.0 < abs(turn) < 70.0 and turn * sign < 0.0):
@@ -166,14 +184,34 @@ def test_digit_has_no_reverse_bend_or_spare_node(ch):
             # 2 UPM 未満の辺は、弧の標本が作る折れ。見える裂け目ではない。
             if min((point - prev).length(), (nxt - point).length()) < 2.0:
                 continue
-            # 別の画の、水平か垂直のまっすぐな縁へ入る点は、画のつなぎ目の角。揺れではない。
-            if any(
-                (edge.length() >= 20.0 and min(abs(edge.x), abs(edge.y)) < 0.5)
-                for edge in (point - prev, nxt - point)
+            # 合成時の浮動小数点誤差だけ許し、交点と土台の左上が隣接するときだけ除く。
+            if (
+                base is not None
+                and (point - base[1]).length() < 1e-3
+                and min((p - base[0]).length() for p in (prev, nxt)) < 1e-3
             ):
                 continue
             mild.append(turn)
-        assert mild == []
+    return mild
+
+
+def test_long_level_edge_does_not_hide_a_reverse_bend():
+    """同じ画の途中に入れた凹みは、長い水平辺の隣でも検出する。"""
+    resolved = _resolved("2")
+    ring = tuple(
+        Vec2(x, y) for x, y in ((0, 0), (150, 0), (150, 100), (90, 60), (0, 60))
+    )
+    outline = replace(build_glyph(resolved), contours=(ring,))
+    assert _reverse_bends(outline, resolved) == pytest.approx(
+        [-math.degrees(math.atan2(40, 60))]
+    )
+
+
+@pytest.mark.parametrize("ch", tuple(_NAMES))
+def test_digit_has_no_reverse_bend_or_spare_node(ch):
+    resolved = _resolved(ch)
+    outline = build_glyph(resolved)
+    assert _reverse_bends(outline, resolved) == []
     for path in fit_outline(outline, resolved.style):
         assert all(turn >= 1.0 for turn in _line_line_turns(path))
 

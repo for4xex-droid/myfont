@@ -778,10 +778,272 @@ def _anchor_budget(points: list[tuple[float, float]], corner_deg: float, cap: in
         ring = ring[:-1]
     pins = set(detect_corners(ring, angle_deg=corner_deg, min_sep_upm=10.0))
     pins.update(_polyline_extrema(ring))
-    return max(cap, len(pins))
+    ordered = sorted(pins)
+    bends = 0
+    for index, start_at in enumerate(ordered):
+        end_at = ordered[(index + 1) % len(ordered)]
+        if end_at > start_at:
+            chain = ring[start_at : end_at + 1]
+        else:
+            chain = ring[start_at:] + ring[: end_at + 1]
+        bends += _inflections(chain)
+    return max(cap, len(pins) + bends)
 
 
-def fit_outline(outline: GlyphOutline, style: Style) -> tuple[ContourPath, ...]:
+def _inflections(chain: list[tuple[float, float]], min_run_deg: float = 1.0) -> int:
+    """開いた折れ線の中で、曲がる向きが入れ替わる回数。
+
+    向きごとの曲がりの和が min_run_deg に届かない揺れは数えない。
+    """
+    runs: list[float] = []
+    for index in range(1, len(chain) - 1):
+        ax, ay = chain[index - 1]
+        bx, by = chain[index]
+        cx, cy = chain[index + 1]
+        v1x, v1y = bx - ax, by - ay
+        v2x, v2y = cx - bx, cy - by
+        turn = math.degrees(math.atan2(v1x * v2y - v1y * v2x, v1x * v2x + v1y * v2y))
+        if abs(turn) < 1e-6:
+            continue
+        if runs and (runs[-1] > 0.0) == (turn > 0.0):
+            runs[-1] += turn
+        else:
+            runs.append(turn)
+    signs: list[bool] = []
+    for run in runs:
+        if abs(run) < min_run_deg:
+            continue
+        positive = run > 0.0
+        if not signs or signs[-1] != positive:
+            signs.append(positive)
+    return max(0, len(signs) - 1)
+
+
+def _directed_span(
+    ring: list[tuple[float, float]], start: tuple[float, float], end: tuple[float, float]
+) -> list[tuple[float, float]] | None:
+    """始点から終点へ、短い方の元の点列を返す。"""
+
+    def nearest(point: tuple[float, float]) -> int:
+        return min(
+            range(len(ring)),
+            key=lambda index: (ring[index][0] - point[0]) ** 2 + (ring[index][1] - point[1]) ** 2,
+        )
+
+    left, right = nearest(start), nearest(end)
+    if left == right or len(ring) < 2:
+        return None
+    forward = ring[left : right + 1] if right >= left else ring[left:] + ring[: right + 1]
+    backward = ring[right : left + 1] if left >= right else ring[right:] + ring[: left + 1]
+    return forward if len(forward) <= len(backward) else list(reversed(backward))
+
+
+def _best_integer_controls(
+    start: tuple[float, float],
+    seg: tuple,
+    chain: list[tuple[float, float]],
+    *,
+    radius: int = 3,
+) -> tuple | None:
+    """丸めた制御点の近くで、区間の最大誤差が最小になる整数の制御点を探す。"""
+    import numpy as np
+
+    if len(chain) > 500 or seg[0] != "C":
+        return None
+    base = np.array([seg[1], seg[2], seg[3], seg[4]], dtype=float)
+    steps = np.arange(-radius, radius + 1, dtype=float)
+    grid = np.stack(np.meshgrid(steps, steps, steps, steps, indexing="ij"), axis=-1).reshape(-1, 4)
+    deltas = base + grid
+    p0 = np.array(start, dtype=float)
+    p3 = np.array((seg[5], seg[6]), dtype=float)
+    p1 = deltas[:, 0:2]
+    p2 = deltas[:, 2:4]
+    samples = 24
+    t = np.linspace(0.0, 1.0, samples)
+    u = 1.0 - t
+    curve = (
+        (u**3)[:, None] * p0
+        + (3 * u * u * t)[:, None] * p1[:, None, :]
+        + (3 * u * t * t)[:, None] * p2[:, None, :]
+        + (t**3)[:, None] * p3
+    )
+    source = np.asarray(chain, dtype=float)
+
+    def point_to_segments(points: np.ndarray, begin: np.ndarray, finish: np.ndarray) -> np.ndarray:
+        edge = finish - begin
+        length2 = np.sum(edge * edge, axis=-1)
+        length2 = np.where(length2 < 1e-20, 1.0, length2)
+        ratio = np.clip(np.sum((points - begin) * edge, axis=-1) / length2, 0.0, 1.0)
+        return np.linalg.norm(points - (begin + ratio[..., None] * edge), axis=-1)
+
+    begin, finish = source[:-1], source[1:]
+    to_source = point_to_segments(curve[:, :, None, :], begin[None, None, :, :], finish[None, None, :, :])
+    to_source = to_source.min(axis=2).max(axis=1)
+    to_curve = point_to_segments(
+        source[None, None, :, :], curve[:, :-1, None, :], curve[:, 1:, None, :]
+    )
+    to_curve = to_curve.min(axis=1).max(axis=1)
+    errors = np.maximum(to_source, to_curve)
+    pick = int(errors.argmin())
+    chosen = deltas[pick]
+    return (
+        "C",
+        float(chosen[0]),
+        float(chosen[1]),
+        float(chosen[2]),
+        float(chosen[3]),
+        float(seg[5]),
+        float(seg[6]),
+    )
+
+
+def _settle_cubic_controls(
+    path: ContourPath,
+    points: list[tuple[float, float]],
+    max_error: float,
+    glyph: str,
+) -> ContourPath:
+    """一様な線で、丸めが 0.6 を超える曲線の制御点を、近くの整数へ移す。"""
+    if hausdorff_path_to_polyline(path, points) <= max_error:
+        return path
+    if all(seg[0] != "C" for seg in path.segs):
+        return path
+    ring = _open_ring(points)
+    segs = list(path.segs)
+    current = path.start
+    changed = False
+    for index, seg in enumerate(segs):
+        end = (float(seg[-2]), float(seg[-1]))
+        if seg[0] != "C":
+            current = end
+            continue
+        chain = _directed_span(ring, current, end)
+        if chain is None:
+            current = end
+            continue
+        local = _span_error(chain, seg)
+        if not max_error < local <= max_error + 0.5:
+            current = end
+            continue
+        candidate = _best_integer_controls(current, seg, chain)
+        if candidate is not None and _span_error(chain, candidate) <= max_error:
+            segs[index] = candidate
+            changed = True
+        current = end
+    if not changed:
+        return path
+    trial = ContourPath(start=path.start, segs=segs)
+    if (
+        hausdorff_path_to_polyline(trial, points) <= max_error
+        and _reject(trial, points, max_error + 0.75, glyph) is None
+    ):
+        return trial
+    return path
+
+
+def _line_path(nodes: list[tuple[float, float]]) -> ContourPath:
+    return ContourPath(
+        start=nodes[0],
+        segs=[("L", px, py) for px, py in nodes[1:] + nodes[:1]],
+    )
+
+
+def _axis_edges(nodes: list[tuple[float, float]]) -> list[tuple[int, int, float, float]]:
+    """軸に沿った辺。(始点, 終点, 辺の向き x, 辺の向き y)。向きは長さ 1。"""
+    count = len(nodes)
+    edges = []
+    for index in range(count):
+        nxt = (index + 1) % count
+        ax, ay = nodes[index]
+        bx, by = nodes[nxt]
+        dx, dy = bx - ax, by - ay
+        if abs(dx) <= 1e-6 and abs(dy) > 1e-6:
+            edges.append((index, nxt, 0.0, 1.0 if dy > 0.0 else -1.0))
+        elif abs(dy) <= 1e-6 and abs(dx) > 1e-6:
+            edges.append((index, nxt, 1.0 if dx > 0.0 else -1.0, 0.0))
+    return edges
+
+
+def _nudge_line_nodes(
+    path: ContourPath, points: list[tuple[float, float]], max_error: float, glyph: str
+) -> ContourPath:
+    """直線だけの輪郭で、丸めが 0.6 を超える角を 1 単位動かす。
+
+    一つの角を動かすほか、軸に沿った辺は垂直方向への平行移動と、両端を 1 単位伸ばす
+    移動を試す。一つの辺だけでは誤差が下がらないときは、二つの辺を同時に動かす。
+    """
+    error = hausdorff_path_to_polyline(path, points)
+    if error <= max_error or any(seg[0] != "L" for seg in path.segs):
+        return path
+    limit = max_error + 0.75
+
+    def accept(nodes: list[tuple[float, float]]) -> tuple[float, ContourPath] | None:
+        if any(left == right for left, right in zip(nodes, nodes[1:] + nodes[:1], strict=True)):
+            return None
+        # 0.5° 以内の線は軸へ吸着する。片端だけ動かすと、その吸着に逆らう斜めが残る。
+        count = len(nodes)
+        for index in range(count):
+            x, y = nodes[index]
+            nx, ny = nodes[(index + 1) % count]
+            dx, dy = abs(nx - x), abs(ny - y)
+            if dx and dy and math.degrees(math.atan2(min(dx, dy), max(dx, dy))) <= 0.5:
+                return None
+        trial = _line_path(nodes)
+        trial_error = hausdorff_path_to_polyline(trial, points)
+        if trial_error >= error - 1e-9 or _reject(trial, points, limit, glyph) is not None:
+            return None
+        return trial_error, trial
+
+    current = path
+    for _ in range(len(path.on_curve_points())):
+        if error <= max_error:
+            break
+        nodes = current.on_curve_points()
+        best: tuple[float, ContourPath] | None = None
+        for index, (x, y) in enumerate(nodes):
+            for dx, dy in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+                moved = nodes[:]
+                moved[index] = (x + dx, y + dy)
+                scored = accept(moved)
+                if scored is not None and (best is None or scored[0] < best[0]):
+                    best = scored
+        shifts: list[tuple[int, int, float, float]] = []
+        for index, nxt, ux, uy in _axis_edges(nodes):
+            ax, ay = nodes[index]
+            bx, by = nodes[nxt]
+            for sx, sy in ((-uy, ux), (uy, -ux)):
+                moved = nodes[:]
+                moved[index] = (ax + sx, ay + sy)
+                moved[nxt] = (bx + sx, by + sy)
+                shifts.append((index, nxt, sx, sy))
+                scored = accept(moved)
+                if scored is not None and (best is None or scored[0] < best[0]):
+                    best = scored
+            moved = nodes[:]
+            moved[index] = (ax - ux, ay - uy)
+            moved[nxt] = (bx + ux, by + uy)
+            scored = accept(moved)
+            if scored is not None and (best is None or scored[0] < best[0]):
+                best = scored
+        if best is None or best[0] > max_error:
+            for left in range(len(shifts)):
+                for right in range(left + 1, len(shifts)):
+                    moved = nodes[:]
+                    for index, nxt, sx, sy in (shifts[left], shifts[right]):
+                        moved[index] = (moved[index][0] + sx, moved[index][1] + sy)
+                        moved[nxt] = (moved[nxt][0] + sx, moved[nxt][1] + sy)
+                    scored = accept(moved)
+                    if scored is not None and (best is None or scored[0] < best[0]):
+                        best = scored
+        if best is None:
+            break
+        error, current = best
+    return current
+
+
+def _fit_in_source_order(
+    outline: GlyphOutline, style: Style
+) -> list[tuple[tuple[float, float], ContourPath]]:
     """様式の誤差上限でフィットする。極値を入れ、丸め後に誤差と自己交差を見る。
 
     角と極値を固定したフィットと、従来のフィットを比べ、オンカーブ点が少ない方を採る。
@@ -861,6 +1123,39 @@ def fit_outline(outline: GlyphOutline, style: Style) -> tuple[ContourPath, ...]:
                 or (spare_nodes <= budget and (len(chosen.on_curve_points()) > budget or too_coarse))
             ):
                 chosen = spare
+        # 節点数が同じだと上の比較は動かない。一様な線で、今の当てはめが
+        # 誤差か予算を外しているときだけ、両方を満たす候補へ替える。
+        max_error = float(curve["max_error"])
+        if style.pen.type == "mono" and (
+            hausdorff_path_to_polyline(chosen, points) > max_error
+            or len(chosen.on_curve_points()) > budget
+        ):
+            options = [chosen]
+            tight = fit_pinned_contour(
+                points,
+                max_error_upm=max_error,
+                corner_deg=float(curve["corner_deg"]),
+                reparam_iters=12,
+            )
+            if tight is not None:
+                options.append(_post(tight, points, curve, hole=hole, line_tol=line_tol))
+            if spare is not None:
+                options.append(spare)
+            legal = []
+            for path in options:
+                nodes = len(path.on_curve_points())
+                if nodes <= budget:
+                    path = _settle_cubic_controls(path, points, max_error, outline.glyph)
+                error = hausdorff_path_to_polyline(path, points)
+                nodes = len(path.on_curve_points())
+                if (
+                    error <= max_error
+                    and nodes <= budget
+                    and _reject(path, points, limit, outline.glyph) is None
+                ):
+                    legal.append((nodes, error, path))
+            if legal:
+                chosen = min(legal, key=lambda item: (item[0], item[1]))[2]
         if outline.fair:
             faired = fair_contour(chosen, points)
             if _reject(faired, points, limit, outline.glyph) is None:
@@ -876,7 +1171,36 @@ def fit_outline(outline: GlyphOutline, style: Style) -> tuple[ContourPath, ...]:
                 )
                 if rescued is not None:
                     chosen = rescued
+        if style.pen.type == "mono":
+            chosen = _nudge_line_nodes(chosen, points, max_error, outline.glyph)
         origin = min(chosen.on_curve_points(), key=lambda p: (p[1], p[0]))
         fitted.append((origin, chosen))
+    return fitted
+
+
+def fit_outline(outline: GlyphOutline, style: Style) -> tuple[ContourPath, ...]:
+    """書き出し用の輪郭を、開始点の y、x の順に返す。"""
+    fitted = _fit_in_source_order(outline, style)
     fitted.sort(key=lambda item: (item[0][1], item[0][0]))
     return tuple(path for _origin, path in fitted)
+
+
+def fit_violations(outline: GlyphOutline, style: Style) -> list[str]:
+    """凍結前の診断。並べ替え前の各輪郭を、丸めの猶予なしで元の点列と照合する。"""
+    curve = style.curve
+    limit = float(curve["max_error"])
+    fitted = _fit_in_source_order(outline, style)
+    failures = []
+    for index, (contour, (_, path)) in enumerate(zip(outline.contours, fitted, strict=True)):
+        points = [(point.x, point.y) for point in contour]
+        budget = _anchor_budget(
+            points, float(curve["corner_deg"]), int(curve["max_anchors_per_contour"])
+        )
+        error = hausdorff_path_to_polyline(path, points)
+        nodes = len(path.on_curve_points())
+        label = f"{outline.glyph}[{index}]"
+        if error > limit:
+            failures.append(f"{label}: error {error:.5f} > {limit} UPM")
+        if nodes > budget:
+            failures.append(f"{label}: nodes {nodes} > {budget}")
+    return failures

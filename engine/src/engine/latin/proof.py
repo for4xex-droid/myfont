@@ -9,6 +9,19 @@ from PIL import Image, ImageDraw
 
 from engine.latin.sheet import TEXT_LINES, _font
 
+# パイロットの組みと、全字・股・数字の見分けを同じ送り幅で確認する。
+FULL_LINES = TEXT_LINES + (
+    "MNWK",
+    "ABCDEFG",
+    "HIJKLMN",
+    "OPQRSTU",
+    "VWXYZ",
+    "012345",
+    "6789/",
+    "O0/I1",
+    "38/69",
+)
+
 _LABELS = {
     "modern": "モダン",
     "classic": "クラシック",
@@ -60,20 +73,25 @@ def render_line(font: Path, text: str, ppem: int) -> Image.Image:
     return image
 
 
-def render_contact(fonts: dict[str, Path], sizes: tuple[int, ...]) -> Image.Image:
+def render_contact(
+    fonts: dict[str, Path],
+    sizes: tuple[int, ...],
+    *,
+    lines: tuple[str, ...] = TEXT_LINES,
+) -> Image.Image:
     """様式 × 管理文字列 × ピクセルサイズを1枚に積む。"""
     label = _font(18)
     rows: list[tuple[str, Image.Image]] = []
     for ppem in sizes:
         for style, path in fonts.items():
-            for text in TEXT_LINES:
+            for text in lines:
                 rows.append(
                     (
                         f"{_LABELS[style]} {text}  {ppem}px",
                         render_line(path, text, ppem),
                     )
                 )
-    label_w = 220
+    label_w = max(220, 8 + max(label.getbbox(title)[2] for title, _ in rows) + 12)
     width = label_w + max(image.width for _title, image in rows)
     height = sum(max(28, image.height) for _title, image in rows)
     sheet = Image.new("RGB", (width, height), (255, 255, 255))
