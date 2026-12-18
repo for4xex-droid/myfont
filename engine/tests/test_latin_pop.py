@@ -219,6 +219,13 @@ def test_pop_diagonal_and_hooks_fit(ch):
     assert fit_violations(build_glyph(resolved), resolved.style) == []
 
 
+@pytest.mark.parametrize("ch", "R35")
+def test_pop_spare_nodes_fit_inside_the_budget(ch):
+    """誤差 0.6 と下限 12 はそのまま、要らない節だけを落とす。"""
+    resolved = load_resolved(glyph_name(ch), "pop")
+    assert fit_violations(build_glyph(resolved), resolved.style) == []
+
+
 def test_pop_hook_and_belly_openings():
     # J の折り返しと 5 の横棒の下に、24 px でも 1 px 分の白を残す。
     hook = _runs(build_glyph(load_resolved("J", "pop")), 165)

@@ -1075,6 +1075,195 @@ def _nudge_line_nodes(
     return current
 
 
+def _chain_through(
+    ring: list[tuple[float, float]],
+    start: tuple[float, float],
+    mid: tuple[float, float],
+    end: tuple[float, float],
+) -> list[tuple[float, float]] | None:
+    """始点から終点へ、途中の点を通る方の元の点列。端は今の節のままにする。"""
+    if len(ring) < 2:
+        return None
+
+    def nearest(point: tuple[float, float]) -> int:
+        return min(
+            range(len(ring)),
+            key=lambda index: (ring[index][0] - point[0]) ** 2 + (ring[index][1] - point[1]) ** 2,
+        )
+
+    left, middle, right = nearest(start), nearest(mid), nearest(end)
+    if left == right:
+        return None
+
+    def walk(step: int) -> list[int]:
+        chain = [left]
+        index = left
+        while index != right and len(chain) <= len(ring):
+            index = (index + step) % len(ring)
+            chain.append(index)
+        return chain
+
+    forward, backward = walk(1), walk(-1)
+    if middle in forward and middle in backward:
+        chosen = forward if len(forward) <= len(backward) else backward
+    elif middle in forward:
+        chosen = forward
+    elif middle in backward:
+        chosen = backward
+    else:
+        return None
+    body = [ring[index] for index in chosen]
+    body[0] = start
+    body[-1] = end
+    return body
+
+
+def _fit_contact_pins(
+    points: list[tuple[float, float]],
+    curve: dict,
+    *,
+    hole: bool,
+    line_tol: float,
+) -> ContourPath | None:
+    """角と極値と、直線から丸への接点だけを節にする。
+
+    長い直線の端を全部節にすると、接点を数えた予算を超える。
+    一つの区間が誤差を超える輪郭は、ここでは当てない。
+    """
+    ring = _open_ring(points)
+    if len(ring) < 4:
+        return None
+    corner = float(curve["corner_deg"])
+    max_error = float(curve["max_error"])
+    pins = set(detect_corners(ring, angle_deg=corner, min_sep_upm=10.0))
+    pins.update(_polyline_extrema(ring))
+    pins.update(_round_contacts(ring, corner))
+    if len(pins) < 3:
+        return None
+    ordered = sorted(pins)
+    segs: list[tuple] = []
+    for index, start_at in enumerate(ordered):
+        end_at = ordered[(index + 1) % len(ordered)]
+        chain = ring[start_at : end_at + 1] if end_at > start_at else ring[start_at:] + ring[: end_at + 1]
+        end = _round_pt(chain[-1])
+        if len(chain) < 3 or _line_gap(chain) <= max_error * 0.5:
+            segs.append(("L", end[0], end[1]))
+            continue
+        cubic = _as_cubic(chain)
+        if cubic is None or _span_error(chain, cubic) > max_error:
+            return None
+        segs.append(cubic)
+    path = _post(
+        ContourPath(start=_round_pt(ring[ordered[0]]), segs=segs),
+        points,
+        curve,
+        hole=hole,
+        line_tol=line_tol,
+    )
+    if _reject(path, points, max_error, "") is not None:
+        return None
+    return path
+
+
+def _drop_one_node(
+    path: ContourPath,
+    points: list[tuple[float, float]],
+    curve: dict,
+    *,
+    hole: bool,
+    line_tol: float,
+    glyph: str,
+) -> ContourPath | None:
+    """隣り合う2区間が誤差以内の1本になる節を、一つだけ落とす。"""
+    nodes = path.on_curve_points()
+    segs = list(path.segs)
+    count = len(nodes)
+    if count < 4 or len(segs) != count:
+        return None
+    ring = _open_ring(points)
+    max_error = float(curve["max_error"])
+    best: tuple[int, float, ContourPath] | None = None
+    for index in range(count):
+        start = nodes[(index - 1) % count]
+        end = nodes[(index + 1) % count]
+        if math.hypot(end[0] - start[0], end[1] - start[1]) < 1e-6:
+            continue
+        chain = _chain_through(ring, start, nodes[index], end)
+        if chain is None or len(chain) < 2:
+            continue
+        if _line_gap(chain) <= max_error * 0.5:
+            seg: tuple = ("L", float(end[0]), float(end[1]))
+        else:
+            fitted = _as_cubic(chain)
+            if fitted is None or _span_error(chain, fitted) > max_error:
+                continue
+            if fitted[0] == "L":
+                seg = ("L", float(end[0]), float(end[1]))
+            else:
+                seg = (
+                    "C",
+                    fitted[1],
+                    fitted[2],
+                    fitted[3],
+                    fitted[4],
+                    float(end[0]),
+                    float(end[1]),
+                )
+        if index == 0:
+            trial = ContourPath(start=nodes[1], segs=segs[1:-1] + [seg])
+        else:
+            trial = ContourPath(start=path.start, segs=segs[: index - 1] + [seg] + segs[index + 1 :])
+        if len(trial.segs) < 3:
+            continue
+        posted = _post(trial, points, curve, hole=hole, line_tol=line_tol)
+        error = hausdorff_path_to_polyline(posted, points)
+        posted_nodes = len(posted.on_curve_points())
+        if (
+            posted_nodes < count
+            and error <= max_error
+            and _reject(posted, points, max_error, glyph) is None
+        ):
+            cand = (posted_nodes, error, posted)
+            if best is None or cand[0] < best[0] or (cand[0] == best[0] and cand[1] < best[1]):
+                best = cand
+    return None if best is None else best[2]
+
+
+def _shed_nodes(
+    path: ContourPath,
+    points: list[tuple[float, float]],
+    curve: dict,
+    *,
+    hole: bool,
+    line_tol: float,
+    budget: int,
+    glyph: str,
+) -> ContourPath | None:
+    """予算に収まるまで、誤差 0.6 以内で節を落とす。収まらなければ採らない。"""
+    current = path
+    best: ContourPath | None = None
+    for _ in range(8):
+        before = len(current.on_curve_points())
+        if before <= budget:
+            best = current
+            break
+        dropped = _drop_one_node(
+            current, points, curve, hole=hole, line_tol=line_tol, glyph=glyph
+        )
+        if dropped is None or len(dropped.on_curve_points()) >= before:
+            break
+        current = dropped
+        best = current
+    if best is None or len(best.on_curve_points()) > budget:
+        return None
+    max_error = float(curve["max_error"])
+    if hausdorff_path_to_polyline(best, points) > max_error:
+        return None
+    if _reject(best, points, max_error, glyph) is not None:
+        return None
+    return best
+
+
 def _fit_in_source_order(
     outline: GlyphOutline, style: Style
 ) -> list[tuple[tuple[float, float], ContourPath]]:
@@ -1168,6 +1357,23 @@ def _fit_in_source_order(
             or len(chosen.on_curve_points()) > budget
         ):
             options = [chosen]
+            if style.name == "pop":
+                # 直線の端を節に足すと予算を超える。接点だけで収まる輪郭と、
+                # 誤差 0.6 以内で節を一つ落とせる輪郭だけを候補に足す。
+                contacted = _fit_contact_pins(points, curve, hole=hole, line_tol=line_tol)
+                if contacted is not None:
+                    options.append(contacted)
+                shed = _shed_nodes(
+                    chosen,
+                    points,
+                    curve,
+                    hole=hole,
+                    line_tol=line_tol,
+                    budget=budget,
+                    glyph=outline.glyph,
+                )
+                if shed is not None:
+                    options.append(shed)
             tight = fit_pinned_contour(
                 points,
                 max_error_upm=max_error,
