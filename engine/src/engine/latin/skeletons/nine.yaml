@@ -27,3 +27,20 @@ strokes:
 joins: []
 sides: {left: round, right: round}
 expect: {contours: 2, holes: 1}
+variants:
+  pop:
+    # ポップの 6 と点対称。
+    strokes:
+      - id: hook
+        knots:
+          - [0.16, 0.08, smooth, 330]
+          - [0.50, 0.00, smooth, 0]
+          - [0.90, 0.30, smooth, 72]
+          - [1.00, 0.6575, smooth, 90]
+      - id: bowl
+        knots:
+          - [1.00, 0.70, smooth, 90]
+          - [0.50, 1.00, smooth, 180]
+          - [0.00, 0.70, smooth, 270]
+          - [0.50, 0.40, smooth, 0]
+          - [1.00, 0.70, smooth, 90]

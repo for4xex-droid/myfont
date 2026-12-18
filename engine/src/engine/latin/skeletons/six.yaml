@@ -27,3 +27,20 @@ strokes:
 joins: []
 sides: {left: round, right: round}
 expect: {contours: 2, holes: 1}
+variants:
+  pop:
+    # 太い丸端の下に白を残す。柄の終点は碗の左極（基線補正込みで y=239.75）。
+    strokes:
+      - id: hook
+        knots:
+          - [0.84, 0.92, smooth, 150]
+          - [0.50, 1.00, smooth, 180]
+          - [0.10, 0.70, smooth, 252]
+          - [0.00, 0.3425, smooth, 270]
+      - id: bowl
+        knots:
+          - [0.00, 0.30, smooth, 270]
+          - [0.50, 0.00, smooth, 0]
+          - [1.00, 0.30, smooth, 90]
+          - [0.50, 0.60, smooth, 180]
+          - [0.00, 0.30, smooth, 270]

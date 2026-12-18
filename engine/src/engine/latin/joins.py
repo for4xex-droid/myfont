@@ -929,6 +929,10 @@ def bevel_apex_valley(points: list[Vec2]) -> list[Vec2]:
     dips = [index for index in chain if pts[index].y < floor - 3.0]
     if not peaks and not dips:
         return pts
+    # 端へ下る半円は谷ではない。途中を高い端まで上げると、先端が基準線から浮く。
+    lowest = min(chain, key=lambda index: pts[index].y)
+    if lowest in (chain[0], chain[-1]) and not peaks:
+        return pts
     out = list(pts)
     for index in dips:
         out[index] = Vec2(out[index].x, floor)

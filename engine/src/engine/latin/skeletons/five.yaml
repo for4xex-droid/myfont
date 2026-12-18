@@ -26,3 +26,13 @@ strokes:
 joins: []
 sides: {left: straight, right: round}
 expect: {contours: 1, holes: 0}
+variants:
+  pop:
+    strokes:
+      - id: bowl
+        knots:
+          - [0.06, 0.51, smooth, 25]
+          - [0.48, 0.60, smooth, 0]
+          - [0.98, 0.30, smooth, 270]
+          - [0.50, 0.00, smooth, 180]
+          - [0.02, 0.16, smooth, 145]

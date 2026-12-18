@@ -214,6 +214,13 @@ def _foot_sides(stroke: Stroke) -> set[str]:
     return found
 
 
+def _round_foot_on(strokes: list[Stroke], side: str, resolved: Resolved) -> bool:
+    """その側に、丸い足がある。"""
+    if resolved.style.terminals.get("foot") != "round":
+        return False
+    return any(side in _foot_sides(stroke) for stroke in strokes)
+
+
 def _stroke_resolved(stroke: Stroke, resolved: Resolved) -> Resolved:
     """幹に接合しない閉じた碗（O 0）だけ、グループの bowl_ratio で幹の太さを上げる。
 
@@ -483,6 +490,14 @@ def _terminal_paths(
             beak=beak,
         )
         if poly:
+            if tag == "foot" and kind == "round" and abs(outward.y) > 1e-6:
+                # 斜画でも水平な接線の接点を半円の標本に含める。
+                radius = _round_radius(kind, widths[index], resolved)
+                tip = Vec2(origin.x, origin.y + math.copysign(radius, outward.y))
+                for i, (a, b) in enumerate(pairwise(poly)):
+                    if (a.x - tip.x) * (b.x - tip.x) < 0 and (a.y - origin.y) * outward.y > 0:
+                        poly.insert(i + 1, tip)
+                        break
             paths.append(_to_path(poly))
     return paths
 
@@ -546,6 +561,17 @@ def _tuck_round_ends(
         radius = _round_radius(kind, widths[index], resolved)
         unit = samples[index][1].normalized()
         lead = max(abs(unit.x), abs(unit.y), 1e-6)
+        # 足は水平な基準線に接するまで戻す。斜めの足は、軸方向に半幅だけ
+        # 戻しても円が基準線をまたぐ。ほぼ水平な足は割り算で幹を食い潰さない。
+        if tag == "foot" and abs(unit.y) > 0.2:
+            lead = abs(unit.y)
+            # 股から太くなる画は、切り戻した位置で半幅が変わる。
+            for _ in range(4):
+                _, trial = _trim(samples, widths, radius / lead, at_start=at_start)
+                actual = _round_radius(kind, trial[index], resolved)
+                if abs(actual - radius) < 1e-6:
+                    break
+                radius = actual
         samples, widths = _trim(samples, widths, radius / lead, at_start=at_start)
     return samples, widths
 
@@ -676,6 +702,49 @@ def _boxes(
     )
 
 
+def _include_round_caps(
+    ink: _Box,
+    built: list[tuple[list[tuple[Vec2, Vec2]], list[float]]],
+    strokes: list[Stroke],
+    resolved: Resolved,
+) -> _Box:
+    """開いた画の丸い端を外形に足す。軸方向の半円は、法線の幅だけでは測れない。"""
+    xs = [ink[0], ink[1]]
+    ys = [ink[2], ink[3]]
+    metrics = resolved.style.metrics
+    cap = resolved.style.cap_height
+    length = metrics.get("serif_length", 0.12) * cap
+    thick = metrics.get("serif_thick", 0.02) * cap
+    bracket = metrics.get("bracket", 0.0) * cap
+    round_frac = metrics.get("round_frac", 1.0)
+    for (samples, widths), stroke in zip(built, strokes, strict=True):
+        if stroke.closed or len(samples) < 2:
+            continue
+        ends = ((0, -1.0, stroke.ends[0]), (len(samples) - 1, 1.0, stroke.ends[1]))
+        for index, sign, tag in ends:
+            if resolved.style.terminals[tag] != "round":
+                continue
+            origin, tangent = samples[index]
+            poly = terminal_polygon(
+                "round",
+                origin,
+                tangent * sign,
+                widths[index],
+                serif_length=length,
+                serif_thick=thick,
+                round_frac=round_frac,
+                bracket=bracket,
+            )
+            if not poly:
+                continue
+            xs.extend(point.x for point in poly)
+            ys.extend(point.y for point in poly)
+            if tag == "foot" and abs(tangent.y) > 1e-6:
+                radius = _round_radius("round", widths[index], resolved)
+                ys.append(origin.y + math.copysign(radius, tangent.y * sign))
+    return (min(xs), max(xs), min(ys), max(ys))
+
+
 def _refit(
     off: float,
     scale: float,
@@ -735,9 +804,10 @@ def _fit_bowls(resolved: Resolved) -> tuple[dict[str, _Frame], float]:
         pin_lo = pin_hi = None
         if not _bowl_joined(group[0], resolved):
             knot_y = [knot.y for stroke in group for knot in stroke.knots]
-            if min(knot_y) > 0.02:
+            # 丸い足は、中心線ではなく半円の外側を基準線に乗せる。
+            if min(knot_y) > 0.02 and not _round_foot_on(group, "bottom", resolved):
                 pin_lo = min(knot_y) * cap
-            if max(knot_y) < 0.98:
+            if max(knot_y) < 0.98 and not _round_foot_on(group, "top", resolved):
                 pin_hi = max(knot_y) * cap
         frame = _plain_frame(group[0], resolved)
         closed = group[0].closed
@@ -772,6 +842,8 @@ def _fit_bowls(resolved: Resolved) -> tuple[dict[str, _Frame], float]:
             line, ink = _boxes(
                 built, level=_bowl_joined(group[0], resolved), envelope=envelope
             )
+            if envelope is None and not _bowl_joined(group[0], resolved):
+                ink = _include_round_caps(ink, built, group, resolved)
             goal_y = (
                 target_y[0] if pin_lo is None else pin_lo - (line[2] - ink[2]),
                 target_y[1] if pin_hi is None else pin_hi + (ink[3] - line[3]),
@@ -1079,7 +1151,10 @@ def _up_apex_paths(resolved: Resolved, join) -> list[Path]:
 
     axis = (apex_x(left) + apex_x(right)) / 2.0
     if resolved.style.terminals["apex"] == "round":
-        raise ValueError(f"{resolved.skeleton.glyph}: upward round apex is not built")
+        radius = _metric(resolved, "apex_round") * stem
+        return _round_apex(
+            resolved, left, right, foot_of, axis, tip_y, radius, taper, cap, upward=True
+        )
     flat = _metric(resolved, "apex_flat") * stem
     ends = (Vec2(axis - flat / 2.0, tip_y), Vec2(axis + flat / 2.0, tip_y))
     legs = [
@@ -1137,6 +1212,27 @@ def _intersect(outer: Path, inner: Path) -> Path:
     return op(outer, inner, PathOp.INTERSECTION)
 
 
+def _peak_center(
+    stroke: Stroke, knot: Knot, resolved: Resolved, radius: float
+) -> Vec2 | None:
+    """足の節点が天の apex なら、その丸い先端の中心。
+
+    W の中央は、下の頂点の足ではなく天の円につなぐ。V の足は天の接合を持たない。
+    """
+    by_id = {item.id: item for item in resolved.skeleton.strokes}
+    cap = resolved.style.cap_height
+    peak = cap + resolved.style.overshoot["apex"] * cap
+    for join in _top_apex_joins(resolved):
+        if stroke.id not in (join.a, join.b):
+            continue
+        other = by_id[join.b if join.a == stroke.id else join.a]
+        meet, _other = _closest_knots(stroke, other)
+        if meet is not knot:
+            continue
+        return Vec2(_join_font_x(resolved, join), peak - radius)
+    return None
+
+
 def _round_apex(
     resolved: Resolved,
     left: Stroke,
@@ -1147,18 +1243,42 @@ def _round_apex(
     radius: float,
     taper: float,
     cap: float,
+    upward: bool = False,
 ) -> list[Path]:
-    """外縁は足の円と先端の円に接する直線。いちばん低い点は先端の円の底。"""
-    tip = Vec2(axis, tip_y + radius)
-    paths = [_to_path(_disk(tip, radius, -math.pi / 2.0))]
+    """外縁は足の円と先端の円に接する直線。
+
+    地の頂点では先端の円の底が一番低い点。天の頂点では先端の円の頂が一番高い点。
+    """
+    if upward:
+        tip = Vec2(axis, tip_y - radius)
+        tip_lock = math.pi / 2.0
+        foot_lock = -math.pi / 2.0
+    else:
+        tip = Vec2(axis, tip_y + radius)
+        tip_lock = -math.pi / 2.0
+        foot_lock = math.pi / 2.0
+    paths = [_to_path(_disk(tip, radius, tip_lock))]
     legs = []
     for stroke, sign in ((left, -1.0), (right, 1.0)):
         foot = foot_of(stroke)
         direction = (Vec2(axis, tip_y) - foot).normalized()
         width = _leg_width(stroke, resolved, direction)
-        center = Vec2(foot.x, cap - width / 2.0)
-        paths.append(_to_path(_disk(center, width / 2.0, math.pi / 2.0)))
-        legs.append(_round_leg(center, width, tip, radius, sign, taper))
+        knot = stroke.knots[0] if stroke.ends[0] != "apex" else stroke.knots[-1]
+        peak = None if upward else _peak_center(stroke, knot, resolved, radius)
+        if peak is None:
+            center = Vec2(foot.x, width / 2.0 if upward else cap - width / 2.0)
+            paths.append(_to_path(_disk(center, width / 2.0, foot_lock)))
+            legs.append(_round_leg(center, width, tip, radius, sign, taper))
+        else:
+            # 中央の山の外周に出るのは脚の内縁。中央での太さを保ったまま、
+            # その縁を山の円に直接接続する。反対の縁は対称軸で止める。
+            paths.append(_to_path(_disk(peak, radius, math.pi / 2.0)))
+            seat = Vec2(peak.x, peak.y - width / 2.0)
+            _, outer, end, inner, target = _round_leg(seat, width, tip, radius, sign, taper)
+            middle = _at_y(inner, target, cap / 2.0)
+            touch = _tangent_from(peak, radius, middle, sign)
+            valley = _line_hit(outer, end, peak, seat)
+            legs.append((peak, valley, end, touch, middle))
     crotch = _line_hit(legs[0][3], legs[0][4], legs[1][3], legs[1][4])
     for center, outer_foot, outer_tip, inner_foot, _target in legs:
         paths.append(_to_path([outer_foot, outer_tip, tip, crotch, inner_foot, center]))
@@ -2040,7 +2160,11 @@ def _stem_corners(resolved: Resolved) -> list[_StemCorner]:
     style = resolved.style
     cap = style.cap_height
     full = resolved.pen.stem * cap
-    flat = float(style.metrics["apex_flat"]) * full
+    round_tip = style.terminals["apex"] == "round"
+    if round_tip:
+        radius = float(style.metrics["apex_round"]) * full
+    else:
+        flat = float(style.metrics["apex_flat"]) * full
     overshoot = style.overshoot["apex"] * cap
     by_id = {stroke.id: stroke for stroke in resolved.skeleton.strokes}
     corners = []
@@ -2055,6 +2179,11 @@ def _stem_corners(resolved: Resolved) -> list[_StemCorner]:
         outer = axis - inward * (full / 2.0)
         top = meeting_y >= 0.5
         y = cap + overshoot if top else -overshoot
+        if round_tip:
+            equator = (y - radius) if top else (y + radius)
+            flat_pt = (outer + inward * (2.0 * radius), equator)
+        else:
+            flat_pt = (outer + inward * flat, y)
         corners.append(
             _StemCorner(
                 stem,
@@ -2063,7 +2192,7 @@ def _stem_corners(resolved: Resolved) -> list[_StemCorner]:
                 outer,
                 outer + inward * full,
                 inward,
-                (outer + inward * flat, y),
+                flat_pt,
                 top,
             )
         )
@@ -2085,22 +2214,139 @@ def _shared_apex_x(resolved: Resolved, diagonals: set[str]) -> float:
     raise ValueError(f"{resolved.skeleton.glyph}: diagonal apex join missing")
 
 
+def _bulge(start: Vec2, end: Vec2, extreme: Vec2, steps: int = 32) -> list[Vec2]:
+    """start から end まで、extreme 側へ膨らむ半円。端点は含めない。"""
+    radius = (end - start).length() / 2.0
+    if radius < 1e-6:
+        return []
+    center = (start + end) * 0.5
+    return _arc_on_circle(center, radius, start, end, extreme, steps)
+
+
+def _arc_on_circle(
+    center: Vec2,
+    radius: float,
+    start: Vec2,
+    end: Vec2,
+    extreme: Vec2,
+    steps: int = 32,
+) -> list[Vec2]:
+    """既知の円の上を、extreme 側へ start から end まで進む。端点は含めない。"""
+    if radius < 1e-6:
+        return []
+    a0 = math.atan2(start.y - center.y, start.x - center.x)
+    a1 = math.atan2(end.y - center.y, end.x - center.x)
+    amid = math.atan2(extreme.y - center.y, extreme.x - center.x)
+    forward = (a1 - a0) % (2.0 * math.pi)
+    through = (amid - a0) % (2.0 * math.pi)
+    delta = forward if through <= forward + 1e-4 else forward - 2.0 * math.pi
+    return [
+        Vec2(
+            center.x + radius * math.cos(a0 + delta * index / steps),
+            center.y + radius * math.sin(a0 + delta * index / steps),
+        )
+        for index in range(1, steps)
+    ]
+
+
+def _circle_touch(
+    center: Vec2, radius: float, direction: tuple[float, float], near: Vec2
+) -> Vec2:
+    """direction に接する円周上の点のうち、near に近い方。"""
+    dx, dy = direction
+    length = math.hypot(dx, dy) or 1.0
+    ux, uy = dx / length, dy / length
+    best: tuple[float, Vec2] | None = None
+    for nx, ny in ((-uy, ux), (uy, -ux)):
+        point = Vec2(center.x + radius * nx, center.y + radius * ny)
+        dist = (point - near).length()
+        if best is None or dist < best[0]:
+            best = (dist, point)
+    return best[1]
+
+
+def _tangent_pair(
+    top_center: Vec2,
+    bot_center: Vec2,
+    radius: float,
+    top_near: Vec2,
+    bot_near: Vec2,
+    gap: float,
+    probe_x: float,
+) -> tuple[Vec2, Vec2, tuple[float, float]]:
+    """上下の円に同じ向きで接し、間隔が gap に寄る端と方向。"""
+    top, bot = top_near, bot_near
+    direction = (1.0, 0.0)
+    for _ in range(6):
+        direction = _constant_gap_direction((top.x, top.y), (bot.x, bot.y), gap, probe_x)
+        top = _circle_touch(top_center, radius, direction, top_near)
+        bot = _circle_touch(bot_center, radius, direction, bot_near)
+    return top, bot, direction
+
+
+def _cap_center(corner: _StemCorner, extreme_y: float, radius: float, top: bool) -> Vec2:
+    equator = extreme_y - radius if top else extreme_y + radius
+    return Vec2(corner.outer + corner.inward * radius, equator)
+
+
+def _foot_edge(start: Vec2, end: Vec2, outward: float, round_foot: bool) -> list[Vec2]:
+    """足の切り口。丸い足は、端が元の高さに来る半円。"""
+    if not round_foot or abs(start.y - end.y) > 1e-6 or abs(start.x - end.x) < 1.0:
+        return [start, end]
+    radius = abs(end.x - start.x) / 2.0
+    inset = start.y - outward * radius
+    left = Vec2(start.x, inset)
+    right = Vec2(end.x, inset)
+    extreme = Vec2((start.x + end.x) / 2.0, start.y)
+    return [left, *_bulge(left, right, extreme), right]
+
+
+def _cap_points(
+    corner: _StemCorner,
+    extreme_y: float,
+    radius: float | None,
+    top: bool,
+    stem_first: bool,
+    far: Vec2 | None = None,
+) -> list[Vec2]:
+    """平切りは極端の高さの水平。丸い先端は、その高さを極値にした円弧。"""
+    flat = Vec2(*corner.flat_pt)
+    if radius is None:
+        stem = Vec2(corner.outer, extreme_y)
+        return [stem, flat] if stem_first else [flat, stem]
+    center = _cap_center(corner, extreme_y, radius, top)
+    equator = center.y
+    stem = Vec2(corner.outer, equator)
+    extreme = Vec2(center.x, extreme_y)
+    touch = far if far is not None else Vec2(center.x + corner.inward * radius, equator)
+    points = [touch, *_arc_on_circle(center, radius, touch, stem, extreme), stem]
+    return list(reversed(points)) if stem_first else points
+
+
 def _stem_apex_ring(resolved: Resolved) -> list[Vec2]:
     """幹と斜画の外頂点。斜画の節点と幹の節点から、一定幅の縁を引く。"""
     style = resolved.style
     cap = style.cap_height
     full = resolved.pen.stem * cap
-    flat = float(style.metrics["apex_flat"]) * full
     overshoot = style.overshoot["apex"] * cap
     peak, tip = cap + overshoot, -overshoot
+    radius = None
+    flat = 0.0
+    if style.terminals["apex"] == "round":
+        radius = float(style.metrics["apex_round"]) * full
+    else:
+        flat = float(style.metrics["apex_flat"]) * full
+    round_foot = style.terminals["foot"] == "round"
     corners = _stem_corners(resolved)
     by_diagonal: dict[str, list[_StemCorner]] = {}
     for corner in corners:
         by_diagonal.setdefault(corner.diagonal.id, []).append(corner)
     if len(by_diagonal) == 1 and len(corners) == 2:
-        return _one_diagonal_ring(corners, resolved, full, peak, tip)
+        return _one_diagonal_ring(corners, resolved, full, peak, tip, radius, round_foot)
     if len(by_diagonal) == 2 and len(corners) == 2:
-        return _two_diagonal_ring(corners, resolved, full, flat, peak, tip)
+        return _two_diagonal_ring(
+            corners, resolved, full, flat, peak, tip, radius, round_foot
+        )
     raise ValueError(f"{resolved.skeleton.glyph}: unsupported stem_apex layout")
 
 
@@ -2110,6 +2356,8 @@ def _one_diagonal_ring(
     full: float,
     peak: float,
     tip: float,
+    radius: float | None = None,
+    round_foot: bool = False,
 ) -> list[Vec2]:
     """斜画1本が、天の頂点と地の頂点をつなぐ。"""
     top = next(corner for corner in corners if corner.top)
@@ -2117,25 +2365,37 @@ def _one_diagonal_ring(
     if top.outer > bottom.outer:
         raise ValueError(f"{resolved.skeleton.glyph}: top stem_apex is not on the left")
     weight = _strip_width(top.diagonal, resolved, full)
-    direction = _constant_gap_direction(top.flat_pt, bottom.flat_pt, weight, top.inner)
+    top_far: Vec2 | None = None
+    bottom_far: Vec2 | None = None
+    if radius is None:
+        direction = _constant_gap_direction(top.flat_pt, bottom.flat_pt, weight, top.inner)
+        top_anchor, bottom_anchor = top.flat_pt, bottom.flat_pt
+    else:
+        top_far, bottom_far, direction = _tangent_pair(
+            _cap_center(top, peak, radius, True),
+            _cap_center(bottom, tip, radius, False),
+            radius,
+            Vec2(*top.flat_pt),
+            Vec2(*bottom.flat_pt),
+            weight,
+            top.inner,
+        )
+        top_anchor = (top_far.x, top_far.y)
+        bottom_anchor = (bottom_far.x, bottom_far.y)
     low = _foot_band(top.stem, resolved, high=False)
     high = _foot_band(bottom.stem, resolved, high=True)
     if low is None or high is None:
         raise ValueError(f"{resolved.skeleton.glyph}: stem foot missing")
-    crotch_top = _on_line(bottom.flat_pt, direction, top.inner)
-    crotch_bottom = _on_line(top.flat_pt, direction, bottom.inner)
+    crotch_top = _on_line(bottom_anchor, direction, top.inner)
+    crotch_bottom = _on_line(top_anchor, direction, bottom.inner)
     return _clean_ring(
         [
-            Vec2(top.outer, low),
-            Vec2(top.inner, low),
+            *_foot_edge(Vec2(top.outer, low), Vec2(top.inner, low), -1.0, round_foot),
             Vec2(top.inner, crotch_top),
-            Vec2(*bottom.flat_pt),
-            Vec2(bottom.outer, tip),
-            Vec2(bottom.outer, high),
-            Vec2(bottom.inner, high),
+            *_cap_points(bottom, tip, radius, top=False, stem_first=False, far=bottom_far),
+            *_foot_edge(Vec2(bottom.outer, high), Vec2(bottom.inner, high), 1.0, round_foot),
             Vec2(bottom.inner, crotch_bottom),
-            Vec2(*top.flat_pt),
-            Vec2(top.outer, peak),
+            *_cap_points(top, peak, radius, top=True, stem_first=False, far=top_far),
         ]
     )
 
@@ -2147,40 +2407,72 @@ def _two_diagonal_ring(
     flat: float,
     peak: float,
     tip: float,
+    radius: float | None = None,
+    round_foot: bool = False,
 ) -> list[Vec2]:
     """左右の天は幹との外頂点。谷は2本の斜画の下の頂点。"""
     left, right = sorted(corners, key=lambda corner: corner.outer)
     apex_x = _shared_apex_x(resolved, {left.diagonal.id, right.diagonal.id})
-    left_tip = (apex_x - left.inward * flat / 2.0, tip)
-    right_tip = (apex_x - right.inward * flat / 2.0, tip)
-    left_dir = _constant_gap_direction(
-        left.flat_pt, left_tip, _strip_width(left.diagonal, resolved, full), left.inner
-    )
-    right_dir = _constant_gap_direction(
-        right.flat_pt, right_tip, _strip_width(right.diagonal, resolved, full), right.inner
-    )
+    left_gap = _strip_width(left.diagonal, resolved, full)
+    right_gap = _strip_width(right.diagonal, resolved, full)
+    left_top: Vec2 | None = None
+    right_top: Vec2 | None = None
+    if radius is None:
+        left_tip = (apex_x - left.inward * flat / 2.0, tip)
+        right_tip = (apex_x - right.inward * flat / 2.0, tip)
+        valley_points = [Vec2(*left_tip), Vec2(*right_tip)]
+        left_dir = _constant_gap_direction(left.flat_pt, left_tip, left_gap, left.inner)
+        right_dir = _constant_gap_direction(right.flat_pt, right_tip, right_gap, right.inner)
+        left_anchor, right_anchor = left.flat_pt, right.flat_pt
+    else:
+        valley_center = Vec2(apex_x, tip + radius)
+        left_far, left_bot, left_dir = _tangent_pair(
+            _cap_center(left, peak, radius, True),
+            valley_center,
+            radius,
+            Vec2(*left.flat_pt),
+            Vec2(apex_x - left.inward * radius, tip + radius),
+            left_gap,
+            left.inner,
+        )
+        right_far, right_bot, right_dir = _tangent_pair(
+            _cap_center(right, peak, radius, True),
+            valley_center,
+            radius,
+            Vec2(*right.flat_pt),
+            Vec2(apex_x - right.inward * radius, tip + radius),
+            right_gap,
+            right.inner,
+        )
+        extreme = Vec2(apex_x, tip)
+        valley_points = [
+            left_bot,
+            *_arc_on_circle(valley_center, radius, left_bot, right_bot, extreme),
+            right_bot,
+        ]
+        left_tip = (left_bot.x, left_bot.y)
+        right_tip = (right_bot.x, right_bot.y)
+        left_anchor, right_anchor = (left_far.x, left_far.y), (right_far.x, right_far.y)
+        left_top, right_top = left_far, right_far
     left_low = _foot_band(left.stem, resolved, high=False)
     right_low = _foot_band(right.stem, resolved, high=False)
     if left_low is None or right_low is None:
         raise ValueError(f"{resolved.skeleton.glyph}: stem foot missing")
     crotch_l = _on_line(left_tip, left_dir, left.inner)
     crotch_r = _on_line(right_tip, right_dir, right.inner)
-    valley = _dir_hit(left.flat_pt, left_dir, right.flat_pt, right_dir)
+    valley = _dir_hit(left_anchor, left_dir, right_anchor, right_dir)
     return _clean_ring(
         [
-            Vec2(left.outer, left_low),
-            Vec2(left.inner, left_low),
+            *_foot_edge(Vec2(left.outer, left_low), Vec2(left.inner, left_low), -1.0, round_foot),
             Vec2(left.inner, crotch_l),
-            Vec2(*left_tip),
-            Vec2(*right_tip),
+            *valley_points,
             Vec2(right.inner, crotch_r),
-            Vec2(right.inner, right_low),
-            Vec2(right.outer, right_low),
-            Vec2(right.outer, peak),
-            Vec2(*right.flat_pt),
+            *_foot_edge(
+                Vec2(right.inner, right_low), Vec2(right.outer, right_low), -1.0, round_foot
+            ),
+            *_cap_points(right, peak, radius, top=True, stem_first=True, far=right_top),
             Vec2(*valley),
-            Vec2(*left.flat_pt),
-            Vec2(left.outer, peak),
+            *_cap_points(left, peak, radius, top=True, stem_first=False, far=left_top),
         ]
     )
 
@@ -2223,11 +2515,16 @@ def _top_apex_joins(resolved: Resolved) -> list:
 
 
 def _lift_top_apex(contour, resolved: Resolved):
-    """天の apex 接合に一番近い、キャップ上の平らな縁を、尖りの平切りに上げる。"""
+    """天の apex 接合に一番近い、キャップ上の平らな縁を、尖りの平切りに上げる。
+
+    丸い先端は、脚を描くときに円へ接線でつなぐ。ここでは上げない。
+    """
     targets = [_join_font_x(resolved, join) for join in _top_apex_joins(resolved)]
     if not targets:
         return contour
     style = resolved.style
+    if style.terminals["apex"] == "round":
+        return contour
     cap = style.cap_height
     full = resolved.pen.stem * cap
     flat = float(style.metrics["apex_flat"]) * full
@@ -2369,6 +2666,44 @@ def _fillet_both_waists(points: list[Vec2], pinch: float, reach: float) -> list[
     return [Vec2(-point.x, point.y) for point in reversed(mirrored)]
 
 
+def _round_branch_joins(samples, widths, resolved: Resolved) -> list[Path]:
+    """同じ高さの丸い天を共通接線でつなぎ、幹と開いた碗の肘を丸める。"""
+    if resolved.skeleton.structure != "branch" or resolved.style.terminals["foot"] != "round":
+        return []
+    cap = resolved.style.cap_height
+    strokes = resolved.skeleton.strokes
+    paths = []
+    tops = []
+    for stroke in strokes:
+        if stroke.closed:
+            continue
+        for index, tag in zip((0, -1), stroke.ends):
+            point, tangent = samples[stroke.id][index]
+            half = widths[stroke.id][index]
+            if resolved.style.terminals[tag] == "round" and abs(point.y + half - cap) < 1e-4:
+                tops.append((point, stroke.id, tag))
+            if tag != "none" or stroke.role != "thick" or abs(tangent.x) > 1e-6:
+                continue
+            for bowl in strokes:
+                if bowl.role != "bowl" or bowl.closed or bowl.ends[0] != "none":
+                    continue
+                elbow = samples[bowl.id][0][0]
+                inward = tangent.normalized() * (1 if index == 0 else -1)
+                distance = (elbow - point).dot(inward)
+                if abs(elbow.x - point.x) < 1e-5 and 0 < distance < half:
+                    samples[stroke.id], widths[stroke.id] = _trim(
+                        samples[stroke.id], widths[stroke.id], distance, at_start=index == 0
+                    )
+                    paths.append(_to_path(_disk(elbow, half, math.pi)))
+    tops.sort(key=lambda item: item[0].x)
+    for (a, first, tag_a), (b, second, tag_b) in pairwise(tops):
+        if first == second or "foot" not in (tag_a, tag_b):
+            continue
+        if 0 < b.x - a.x < resolved.pen.stem * cap:
+            paths.append(_to_path([a, b, Vec2(b.x, cap), Vec2(a.x, cap)]))
+    return paths
+
+
 def build_glyph(resolved: Resolved) -> GlyphOutline:
     resolved = _seat_arms(_raise_bars(resolved))
     stemmed = _stem_apex_outline(resolved)
@@ -2392,7 +2727,7 @@ def build_glyph(resolved: Resolved) -> GlyphOutline:
     upright = _upright_apex_joins(resolved)
     apex_ids = {join.a for join in apices} | {join.b for join in apices}
     apex_ids |= {join.a for join in upright} | {join.b for join in upright}
-    paths: list[Path] = []
+    paths = _round_branch_joins(samples, widths, resolved)
     for apex in apices:
         paths.extend(_apex_paths(resolved, apex))
     for apex in upright:
@@ -2424,9 +2759,10 @@ def build_glyph(resolved: Resolved) -> GlyphOutline:
     sign = 1.0 if _signed_area(raw[largest]) >= 0.0 else -1.0
     holes = tuple(_signed_area(c) * sign < 0.0 for c in raw)
     # 閉じた碗（O・0）の頂のヘアラインは、凍結したコントラストの計測そのものなので埋めない。
+    # 鞍を埋める弧は、細いペンの頂のため。丸い端のあいだにかけると、基準線を越える。
     crown = (
         (lambda pts: pts)
-        if any(stroke.closed for stroke in strokes)
+        if any(stroke.closed for stroke in strokes) or resolved.pen.type != "nib"
         else fill_crown_saddle
     )
 
@@ -2480,7 +2816,7 @@ def build_glyph(resolved: Resolved) -> GlyphOutline:
         for contour, hole in zip(raw, holes)
     )
     style = resolved.style
-    if len(apices) >= 2:
+    if len(apices) >= 2 and style.terminals["foot"] != "round":
         raw = tuple(
             tuple(_flatten_shared_cap(list(contour), style.cap_height))
             if not hole

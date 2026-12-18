@@ -772,7 +772,38 @@ def _curvature_jump(path: ContourPath) -> float:
     return max(abs(rates[index] - rates[index - 1]) for index in range(count))
 
 
-def _anchor_budget(points: list[tuple[float, float]], corner_deg: float, cap: int) -> int:
+def _round_contacts(ring: list[tuple[float, float]], corner_deg: float) -> set[int]:
+    """長い直線から丸い端へ接線で移る点。分割された斜線も一本として測る。"""
+    n = len(ring)
+    headings = [
+        math.atan2(y - py, x - px)
+        for (px, py), (x, y) in zip(ring, ring[1:] + ring[:1], strict=True)
+    ]
+    turns = [
+        math.degrees(math.remainder(angle - headings[i - 1], math.tau))
+        for i, angle in enumerate(headings)
+    ]
+    flat_deg = 0.01  # 斜線の座標の丸めだけを吸収し、緩い曲線は直線にしない。
+    contacts = set()
+    for i, turn in enumerate(turns):
+        if not flat_deg < abs(turn) < corner_deg:
+            continue
+        for direction in (-1, 1):
+            # 円弧の最初の弦は接線から半刻みだけ傾く。等間隔の弧の途中は除く。
+            following = turns[(i + direction) % n]
+            if turn * following <= 0 or not 1.25 * abs(turn) < abs(following) < corner_deg:
+                continue
+            end = (i - direction) % n
+            while abs(turns[end]) <= flat_deg:
+                end = (end - direction) % n
+            if math.dist(ring[i], ring[end]) >= 20.0:
+                contacts.add(i)
+    return contacts
+
+
+def _anchor_budget(
+    points: list[tuple[float, float]], corner_deg: float, cap: int, *, pop: bool = False
+) -> int:
     ring = points
     if len(ring) > 1 and ring[0] == ring[-1]:
         ring = ring[:-1]
@@ -787,6 +818,9 @@ def _anchor_budget(points: list[tuple[float, float]], corner_deg: float, cap: in
         else:
             chain = ring[start_at:] + ring[: end_at + 1]
         bends += _inflections(chain)
+    if pop:
+        # 変曲点を数える区間は変えず、角・極値と重なる接点は一度だけ数える。
+        pins.update(_round_contacts(ring, corner_deg))
     return max(cap, len(pins) + bends)
 
 
@@ -1086,7 +1120,10 @@ def _fit_in_source_order(
                 chosen = path
         if chosen is None:
             raise ValueError(reason)
-        budget = _anchor_budget(points, float(curve["corner_deg"]), int(curve["max_anchors_per_contour"]))
+        budget = _anchor_budget(
+            points, float(curve["corner_deg"]), int(curve["max_anchors_per_contour"]),
+            pop=style.name == "pop",
+        )
         if len(chosen.on_curve_points()) > budget:
             tight = fit_pinned_contour(
                 points,
@@ -1194,7 +1231,8 @@ def fit_violations(outline: GlyphOutline, style: Style) -> list[str]:
     for index, (contour, (_, path)) in enumerate(zip(outline.contours, fitted, strict=True)):
         points = [(point.x, point.y) for point in contour]
         budget = _anchor_budget(
-            points, float(curve["corner_deg"]), int(curve["max_anchors_per_contour"])
+            points, float(curve["corner_deg"]), int(curve["max_anchors_per_contour"]),
+            pop=style.name == "pop",
         )
         error = hausdorff_path_to_polyline(path, points)
         nodes = len(path.on_curve_points())

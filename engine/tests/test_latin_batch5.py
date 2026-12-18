@@ -146,7 +146,8 @@ def _pins(contour, corner_deg: float) -> int:
 
 
 def test_other_styles_do_not_define_a_or_g():
-    for name in ("classic", "chic", "pop"):
+    """クラシックとシックにはまだ入れない。ポップの幅は暫定で入っている。"""
+    for name in ("classic", "chic"):
         style = load_style(styles_dir() / f"{name}.yaml")
         assert "A" not in style.proportions
         assert "G" not in style.proportions

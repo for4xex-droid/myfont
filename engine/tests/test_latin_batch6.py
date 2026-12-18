@@ -67,7 +67,8 @@ def _distance_to(points, target) -> float:
 
 
 def test_other_styles_do_not_define_q():
-    for name in ("classic", "chic", "pop"):
+    """クラシックとシックにはまだ入れない。ポップの幅は暫定で入っている。"""
+    for name in ("classic", "chic"):
         style = load_style(styles_dir() / f"{name}.yaml")
         assert "Q" not in style.proportions
 

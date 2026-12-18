@@ -87,9 +87,9 @@ def _turns(pts) -> list[float]:
 
 @pytest.mark.parametrize("glyph", _GLYPHS)
 def test_batch_is_modern_only(glyph):
-    """他の3様式の比例表には入れない。"""
+    """クラシックとシックの比例表には入れない。ポップの幅は暫定で入っている。"""
     load_resolved(glyph, "modern")
-    for style in ("classic", "chic", "pop"):
+    for style in ("classic", "chic"):
         with pytest.raises(ValueError):
             load_resolved(glyph, style)
 

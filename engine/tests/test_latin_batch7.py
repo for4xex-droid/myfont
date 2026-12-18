@@ -118,7 +118,8 @@ def test_digit_requests_use_the_glyphset_name():
 
 
 def test_other_styles_do_not_define_the_new_digits():
-    for name in ("classic", "chic", "pop"):
+    """クラシックとシックにはまだ入れない。ポップの幅は暫定で入っている。"""
+    for name in ("classic", "chic"):
         style = load_style(styles_dir() / f"{name}.yaml")
         for ch in _NAMES:
             assert ch not in style.proportions
