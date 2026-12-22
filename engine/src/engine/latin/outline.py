@@ -801,6 +801,30 @@ def _round_contacts(ring: list[tuple[float, float]], corner_deg: float) -> set[i
     return contacts
 
 
+def _crowded_corners(
+    ring: list[tuple[float, float]], corner_deg: float, min_sep: float = 10.0
+) -> set[int]:
+    """近い角として落とした角。段の両端は、強い方の一つにまとめない。"""
+    count = len(ring)
+    if count < 3:
+        return set()
+    found: set[int] = set()
+    for index in range(count):
+        ax = ring[index][0] - ring[index - 1][0]
+        ay = ring[index][1] - ring[index - 1][1]
+        nxt = ring[(index + 1) % count]
+        bx, by = nxt[0] - ring[index][0], nxt[1] - ring[index][1]
+        left, right = math.hypot(ax, ay), math.hypot(bx, by)
+        if left < 1e-9 or right < 1e-9:
+            found.add(index)
+            continue
+        dot = max(-1.0, min(1.0, (ax * bx + ay * by) / (left * right)))
+        if math.degrees(math.acos(dot)) > corner_deg:
+            found.add(index)
+    kept = set(detect_corners(ring, angle_deg=corner_deg, min_sep_upm=min_sep))
+    return found - kept
+
+
 def _anchor_budget(
     points: list[tuple[float, float]], corner_deg: float, cap: int, *, pop: bool = False
 ) -> int:
@@ -820,7 +844,9 @@ def _anchor_budget(
         bends += _inflections(chain)
     if pop:
         # 変曲点を数える区間は変えず、角・極値と重なる接点は一度だけ数える。
+        # 10 UPM 以内にある段の両端も、強い方の一つの角にはまとめない。
         pins.update(_round_contacts(ring, corner_deg))
+        pins.update(_crowded_corners(ring, corner_deg))
     return max(cap, len(pins) + bends)
 
 
@@ -1229,6 +1255,181 @@ def _drop_one_node(
     return None if best is None else best[2]
 
 
+def _cubic_error(
+    start: tuple[float, float],
+    controls: tuple[float, float, float, float],
+    end: tuple[float, float],
+    chain: list[tuple[float, float]],
+) -> float:
+    path = ContourPath(
+        start=start,
+        segs=[("C", controls[0], controls[1], controls[2], controls[3], end[0], end[1])],
+    )
+    return hausdorff_path_to_polyline(path, chain)
+
+
+def _nelder(
+    score,
+    start: list[float],
+    step: float,
+    iters: int,
+) -> list[float]:
+    simplex = [list(start)]
+    for axis in range(len(start)):
+        point = list(start)
+        point[axis] += step
+        simplex.append(point)
+    values = [score(point) for point in simplex]
+    for _ in range(iters):
+        order = sorted(range(len(simplex)), key=lambda index: values[index])
+        simplex = [simplex[index] for index in order]
+        values = [values[index] for index in order]
+        center = [sum(point[axis] for point in simplex[:-1]) / (len(simplex) - 1) for axis in range(len(start))]
+        reflected = [2 * center[axis] - simplex[-1][axis] for axis in range(len(start))]
+        reflected_score = score(reflected)
+        if reflected_score < values[0]:
+            expanded = [3 * center[axis] - 2 * simplex[-1][axis] for axis in range(len(start))]
+            expanded_score = score(expanded)
+            simplex[-1], values[-1] = (
+                (expanded, expanded_score) if expanded_score < reflected_score else (reflected, reflected_score)
+            )
+        elif reflected_score < values[-2]:
+            simplex[-1], values[-1] = reflected, reflected_score
+        else:
+            shrunk = [(center[axis] + simplex[-1][axis]) / 2 for axis in range(len(start))]
+            shrunk_score = score(shrunk)
+            if shrunk_score < values[-1]:
+                simplex[-1], values[-1] = shrunk, shrunk_score
+            else:
+                simplex = [simplex[0]] + [
+                    [(point[axis] + simplex[0][axis]) / 2 for axis in range(len(start))]
+                    for point in simplex[1:]
+                ]
+                values = [values[0]] + [score(point) for point in simplex[1:]]
+    best = min(range(len(simplex)), key=lambda index: values[index])
+    return simplex[best]
+
+
+def _minimax_cubic(
+    chain: list[tuple[float, float]],
+    start: tuple[float, float],
+    end: tuple[float, float],
+    max_error: float,
+) -> tuple[float, float, float, float] | None:
+    """端を固定し、区間の最大誤差が最小になる三次曲線。収まらなければ None。"""
+    if len(chain) < 3:
+        return None
+    cubic = _fit_cubic(chain, reparam_iters=6)
+    if cubic is None:
+        return None
+    controls = [cubic[1][0], cubic[1][1], cubic[2][0], cubic[2][1]]
+
+    def score(point: list[float]) -> float:
+        return _cubic_error(start, (point[0], point[1], point[2], point[3]), end, chain)
+
+    for step in (16.0, 6.0, 2.0, 0.6):
+        controls = _nelder(score, controls, step, 80)
+    rounded = [float(round(value)) for value in controls]
+    best = (score(rounded), rounded)
+    if best[0] > max_error:
+        for dx0 in (-1.0, 0.0, 1.0):
+            for dy0 in (-1.0, 0.0, 1.0):
+                for dx1 in (-1.0, 0.0, 1.0):
+                    for dy1 in (-1.0, 0.0, 1.0):
+                        trial = [rounded[0] + dx0, rounded[1] + dy0, rounded[2] + dx1, rounded[3] + dy1]
+                        error = score(trial)
+                        if error < best[0]:
+                            best = (error, trial)
+    if best[0] > max_error:
+        return None
+    chosen = best[1]
+    return chosen[0], chosen[1], chosen[2], chosen[3]
+
+
+def _drop_one_minimax(
+    path: ContourPath,
+    points: list[tuple[float, float]],
+    curve: dict,
+    *,
+    hole: bool,
+    line_tol: float,
+    glyph: str,
+) -> ContourPath | None:
+    """隣り合う2区間を、最大誤差の小さい1本にできる節を一つ落とす。"""
+    nodes = path.on_curve_points()
+    segs = list(path.segs)
+    count = len(nodes)
+    if count < 4 or len(segs) != count:
+        return None
+    ring = _open_ring(points)
+    max_error = float(curve["max_error"])
+    best: tuple[int, float, ContourPath] | None = None
+    for index in range(count):
+        start = nodes[(index - 1) % count]
+        end = nodes[(index + 1) % count]
+        if math.hypot(end[0] - start[0], end[1] - start[1]) < 1e-6:
+            continue
+        chain = _chain_through(ring, start, nodes[index], end)
+        if chain is None or len(chain) < 2:
+            continue
+        if _line_gap(chain) <= max_error * 0.5:
+            seg: tuple = ("L", float(end[0]), float(end[1]))
+        else:
+            controls = _minimax_cubic(chain, start, end, max_error)
+            if controls is None:
+                continue
+            seg = ("C", controls[0], controls[1], controls[2], controls[3], float(end[0]), float(end[1]))
+        if index == 0:
+            trial = ContourPath(start=nodes[1], segs=segs[1:-1] + [seg])
+        else:
+            trial = ContourPath(start=path.start, segs=segs[: index - 1] + [seg] + segs[index + 1 :])
+        if len(trial.segs) < 3:
+            continue
+        posted = _post(trial, points, curve, hole=hole, line_tol=line_tol)
+        error = hausdorff_path_to_polyline(posted, points)
+        posted_nodes = len(posted.on_curve_points())
+        if (
+            posted_nodes < count
+            and error <= max_error
+            and _reject(posted, points, max_error, glyph) is None
+        ):
+            cand = (posted_nodes, error, posted)
+            if best is None or cand[0] < best[0] or (cand[0] == best[0] and cand[1] < best[1]):
+                best = cand
+    return None if best is None else best[2]
+
+
+def _shed_minimax(
+    path: ContourPath,
+    points: list[tuple[float, float]],
+    curve: dict,
+    *,
+    hole: bool,
+    line_tol: float,
+    budget: int,
+    glyph: str,
+) -> ContourPath | None:
+    """予算に収まるまで、最大誤差を小さくした曲線で節を落とす。"""
+    current = path
+    for _ in range(8):
+        if len(current.on_curve_points()) <= budget:
+            break
+        dropped = _drop_one_minimax(
+            current, points, curve, hole=hole, line_tol=line_tol, glyph=glyph
+        )
+        if dropped is None or len(dropped.on_curve_points()) >= len(current.on_curve_points()):
+            return None
+        current = dropped
+    if len(current.on_curve_points()) > budget:
+        return None
+    max_error = float(curve["max_error"])
+    if hausdorff_path_to_polyline(current, points) > max_error:
+        return None
+    if _reject(current, points, max_error, glyph) is not None:
+        return None
+    return current
+
+
 def _shed_nodes(
     path: ContourPath,
     points: list[tuple[float, float]],
@@ -1359,7 +1560,7 @@ def _fit_in_source_order(
             options = [chosen]
             if style.name == "pop":
                 # 直線の端を節に足すと予算を超える。接点だけで収まる輪郭と、
-                # 誤差 0.6 以内で節を一つ落とせる輪郭だけを候補に足す。
+                # 誤差 0.6 以内で節を落とせる輪郭だけを候補に足す。
                 contacted = _fit_contact_pins(points, curve, hole=hole, line_tol=line_tol)
                 if contacted is not None:
                     options.append(contacted)
@@ -1374,6 +1575,20 @@ def _fit_in_source_order(
                 )
                 if shed is not None:
                     options.append(shed)
+                base = shed if shed is not None else chosen
+                if len(base.on_curve_points()) > budget:
+                    # 最小二乗では落ちない節も、最大誤差を小さくした曲線なら一本にできる。
+                    tightened = _shed_minimax(
+                        base,
+                        points,
+                        curve,
+                        hole=hole,
+                        line_tol=line_tol,
+                        budget=budget,
+                        glyph=outline.glyph,
+                    )
+                    if tightened is not None:
+                        options.append(tightened)
             tight = fit_pinned_contour(
                 points,
                 max_error_upm=max_error,

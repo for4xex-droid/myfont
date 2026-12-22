@@ -219,6 +219,17 @@ def test_pop_diagonal_and_hooks_fit(ch):
     assert fit_violations(build_glyph(resolved), resolved.style) == []
 
 
+def test_pop_four_fits_inside_the_node_budget():
+    resolved = load_resolved("four", "pop")
+    assert fit_violations(build_glyph(resolved), resolved.style) == []
+
+
+def test_pop_s_fits_inside_the_node_budget():
+    """誤差 0.6 はそのまま、一本の曲線で足りる節だけを落とす。"""
+    resolved = load_resolved("S", "pop")
+    assert fit_violations(build_glyph(resolved), resolved.style) == []
+
+
 @pytest.mark.parametrize("ch", "R35")
 def test_pop_spare_nodes_fit_inside_the_budget(ch):
     """誤差 0.6 と下限 12 はそのまま、要らない節だけを落とす。"""

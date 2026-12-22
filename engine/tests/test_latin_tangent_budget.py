@@ -16,6 +16,11 @@ def test_pop_counts_round_contacts_once_even_on_subdivided_stems(glyph, expected
         assert _anchor_budget(points, 30, 12, pop=True) == expected
 
 
+def test_pop_four_counts_both_steps_of_the_bar():
+    ring = [(point.x, point.y) for point in build_glyph(load_resolved("four", "pop")).contours[0]]
+    assert _anchor_budget(ring, 30, 12, pop=True) == 16
+
+
 def test_long_chords_of_a_circle_are_not_straight_stems():
     ring = [
         (300 * math.cos(i * math.pi / 16), 300 * math.sin(i * math.pi / 16))
