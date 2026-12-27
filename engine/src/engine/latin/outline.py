@@ -1346,6 +1346,236 @@ def _minimax_cubic(
     return chosen[0], chosen[1], chosen[2], chosen[3]
 
 
+def _strong_minimax_cubic(
+    chain: list[tuple[float, float]],
+    start: tuple[float, float],
+    end: tuple[float, float],
+    max_error: float,
+    *,
+    thorough: bool = False,
+) -> tuple[float, float, float, float] | None:
+    """最小二乗の谷を避けて、区間の最大誤差が最小になる三次曲線。"""
+    if len(chain) < 3:
+        return None
+    cubic = _fit_cubic(chain, reparam_iters=12)
+    if cubic is None:
+        return None
+    seed = [cubic[1][0], cubic[1][1], cubic[2][0], cubic[2][1]]
+
+    def score(point: list[float]) -> float:
+        return _cubic_error(start, (point[0], point[1], point[2], point[3]), end, chain)
+
+    def refine(start_at: list[float]) -> list[float]:
+        controls = list(start_at)
+        for step in (20.0, 8.0, 3.0, 1.0, 0.4, 0.2):
+            controls = _nelder(score, controls, step, 200)
+        return controls
+
+    def integer_best(controls: list[float]) -> tuple[float, list[float]]:
+        rounded = [float(round(value)) for value in controls]
+        best = (score(rounded), rounded)
+        if best[0] <= max_error:
+            return best
+        # 丸めのあと 1 単位では届かない谷がある。2 単位まで見る。
+        for radius in (1, 2):
+            base = list(best[1])
+            for dx0 in range(-radius, radius + 1):
+                for dy0 in range(-radius, radius + 1):
+                    for dx1 in range(-radius, radius + 1):
+                        for dy1 in range(-radius, radius + 1):
+                            trial = [
+                                base[0] + dx0,
+                                base[1] + dy0,
+                                base[2] + dx1,
+                                base[3] + dy1,
+                            ]
+                            error = score(trial)
+                            if error < best[0]:
+                                best = (error, trial)
+            if best[0] <= max_error:
+                return best
+        return best
+
+    best = integer_best(refine(seed))
+    if thorough and best[0] > max_error:
+        # 最小二乗の近くだけでは、誤差 1.8 付近の谷に残る区間がある。
+        for dx in (-30.0, 0.0, 30.0):
+            for dy in (-30.0, 0.0, 30.0):
+                if dx == 0.0 and dy == 0.0:
+                    continue
+                for start_at in (
+                    [seed[0] + dx, seed[1] + dy, seed[2] - dx, seed[3] - dy],
+                    [seed[0] + dx, seed[1], seed[2], seed[3] + dy],
+                ):
+                    candidate = integer_best(refine(start_at))
+                    if candidate[0] < best[0]:
+                        best = candidate
+                    if best[0] <= max_error:
+                        chosen = best[1]
+                        return chosen[0], chosen[1], chosen[2], chosen[3]
+    if best[0] > max_error:
+        return None
+    chosen = best[1]
+    return chosen[0], chosen[1], chosen[2], chosen[3]
+
+
+def _cheap_span_error(chain: list[tuple[float, float]], max_error: float) -> float:
+    if len(chain) < 3 or _line_gap(chain) <= max_error * 0.5:
+        return 0.0
+    cubic = _as_cubic(chain)
+    if cubic is None:
+        return 1e9
+    return _span_error(chain, cubic)
+
+
+def _cheap_span(
+    chain: list[tuple[float, float]], max_error: float
+) -> list[tuple] | None:
+    """区間を、最小二乗のまま誤差以内の直線か一本の三次曲線にする。"""
+    end = _round_pt(chain[-1])
+    if len(chain) < 3 or _line_gap(chain) <= max_error * 0.5:
+        return [("L", end[0], end[1])]
+    cubic = _as_cubic(chain)
+    if cubic is None or _span_error(chain, cubic) > max_error:
+        return None
+    return [cubic]
+
+
+def _span_curve(
+    chain: list[tuple[float, float]], max_error: float, *, thorough: bool = False
+) -> list[tuple] | None:
+    """区間を、誤差以内の直線か一本の三次曲線にする。"""
+    end = _round_pt(chain[-1])
+    if len(chain) < 3 or _line_gap(chain) <= max_error * 0.5:
+        return [("L", end[0], end[1])]
+    cubic = _as_cubic(chain)
+    if cubic is not None and _span_error(chain, cubic) <= max_error:
+        return [cubic]
+    start = _round_pt(chain[0])
+    controls = _strong_minimax_cubic(chain, start, end, max_error, thorough=thorough)
+    if controls is None:
+        return None
+    return [("C", controls[0], controls[1], controls[2], controls[3], end[0], end[1])]
+
+
+def _split_span_once(
+    chain: list[tuple[float, float]], max_error: float
+) -> list[tuple] | None:
+    """一本で足りない区間を、一度だけ割る。"""
+    ranked = sorted(
+        (
+            max(
+                _cheap_span_error(chain[: cut + 1], max_error),
+                _cheap_span_error(chain[cut:], max_error),
+            ),
+            cut,
+        )
+        for cut in range(3, len(chain) - 3)
+    )
+    for cheap, cut in ranked:
+        if cheap > max_error:
+            break
+        left = _cheap_span(chain[: cut + 1], max_error)
+        right = _cheap_span(chain[cut:], max_error)
+        if left is None or right is None:
+            continue
+        return left + right
+    return None
+
+
+def _fit_minimax_pins(
+    points: list[tuple[float, float]],
+    curve: dict,
+    *,
+    hole: bool,
+    line_tol: float,
+    budget: int,
+    glyph: str,
+) -> ContourPath | None:
+    """予算に数えた角・極値・接点を節にし、足りない区間だけ割る。"""
+    ring = _open_ring(points)
+    if len(ring) < 4:
+        return None
+    corner = float(curve["corner_deg"])
+    max_error = float(curve["max_error"])
+    pins = set(detect_corners(ring, angle_deg=corner, min_sep_upm=10.0))
+    pins.update(_polyline_extrema(ring))
+    pins.update(_round_contacts(ring, corner))
+    pins.update(_crowded_corners(ring, corner))
+    if len(pins) < 3 or len(pins) > budget:
+        return None
+    ordered = sorted(pins)
+    spans: list[list[tuple[float, float]]] = []
+    fitted_spans: list[list[tuple] | None] = []
+    for index, start_at in enumerate(ordered):
+        end_at = ordered[(index + 1) % len(ordered)]
+        chain = ring[start_at : end_at + 1] if end_at > start_at else ring[start_at:] + ring[: end_at + 1]
+        spans.append(chain)
+        fitted = _span_curve(chain, max_error)
+        if fitted is None:
+            fitted = _split_span_once(chain, max_error)
+        fitted_spans.append(fitted)
+    if any(fitted is None for fitted in fitted_spans):
+        return None
+
+    def assemble(parts: list[list[tuple]]) -> ContourPath | None:
+        segs = [seg for part in parts for seg in part]
+        path = _post(
+            ContourPath(start=_round_pt(ring[ordered[0]]), segs=segs),
+            points,
+            curve,
+            hole=hole,
+            line_tol=line_tol,
+        )
+        if len(path.on_curve_points()) > budget:
+            return None
+        if hausdorff_path_to_polyline(path, points) > max_error:
+            return None
+        if _reject(path, points, max_error, glyph) is not None:
+            return None
+        return path
+
+    path = assemble([fitted for fitted in fitted_spans if fitted is not None])
+    if path is not None:
+        return path
+    # 割ると予算を超える区間だけ、別の初期値から一本に当て直す。
+    # 誤差の大きい区間から戻す。近い区間は、一本にできないことが多い。
+    retry = []
+    for index, chain in enumerate(spans):
+        current = fitted_spans[index]
+        if current is None or len(current) < 2:
+            continue
+        start, end = _round_pt(chain[0]), _round_pt(chain[-1])
+        fitted = _fit_cubic(chain, reparam_iters=12)
+        if fitted is None:
+            seed_error = 1e9
+        else:
+            seed = [fitted[1][0], fitted[1][1], fitted[2][0], fitted[2][1]]
+
+            def score(point: list[float], start=start, end=end, chain=chain) -> float:
+                return _cubic_error(start, (point[0], point[1], point[2], point[3]), end, chain)
+
+            controls = list(seed)
+            for step in (20.0, 8.0, 3.0, 1.0, 0.4, 0.2):
+                controls = _nelder(score, controls, step, 200)
+            seed_error = score([float(round(value)) for value in controls])
+        retry.append((seed_error, index, chain))
+    retry.sort(reverse=True)
+    changed = False
+    for _seed_error, index, chain in retry:
+        thorough = _span_curve(chain, max_error, thorough=True)
+        if thorough is None:
+            continue
+        fitted_spans[index] = thorough
+        changed = True
+        path = assemble([fitted for fitted in fitted_spans if fitted is not None])
+        if path is not None:
+            return path
+    if not changed:
+        return None
+    return assemble([fitted for fitted in fitted_spans if fitted is not None])
+
+
 def _drop_one_minimax(
     path: ContourPath,
     points: list[tuple[float, float]],
@@ -1564,6 +1794,16 @@ def _fit_in_source_order(
                 contacted = _fit_contact_pins(points, curve, hole=hole, line_tol=line_tol)
                 if contacted is not None:
                     options.append(contacted)
+                pinned = _fit_minimax_pins(
+                    points,
+                    curve,
+                    hole=hole,
+                    line_tol=line_tol,
+                    budget=budget,
+                    glyph=outline.glyph,
+                )
+                if pinned is not None:
+                    options.append(pinned)
                 shed = _shed_nodes(
                     chosen,
                     points,
@@ -1576,7 +1816,7 @@ def _fit_in_source_order(
                 if shed is not None:
                     options.append(shed)
                 base = shed if shed is not None else chosen
-                if len(base.on_curve_points()) > budget:
+                if pinned is None and len(base.on_curve_points()) > budget:
                     # 最小二乗では落ちない節も、最大誤差を小さくした曲線なら一本にできる。
                     tightened = _shed_minimax(
                         base,

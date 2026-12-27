@@ -230,6 +230,13 @@ def test_pop_s_fits_inside_the_node_budget():
     assert fit_violations(build_glyph(resolved), resolved.style) == []
 
 
+@pytest.mark.parametrize("ch", "CGK")
+def test_pop_cgk_fits_inside_the_node_budget(ch):
+    """誤差 0.6 と下限 12 はそのまま、一本で足りる区間は割らない。"""
+    resolved = load_resolved(glyph_name(ch), "pop")
+    assert fit_violations(build_glyph(resolved), resolved.style) == []
+
+
 @pytest.mark.parametrize("ch", "R35")
 def test_pop_spare_nodes_fit_inside_the_budget(ch):
     """誤差 0.6 と下限 12 はそのまま、要らない節だけを落とす。"""
