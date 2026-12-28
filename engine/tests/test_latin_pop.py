@@ -339,6 +339,28 @@ def test_pop_join_is_not_a_sharp_cusp(ch):
     assert _outer_turns(outline, -70.0) == []
 
 
+def _bar_thickness(resolved):
+    return resolved.pen.stem * resolved.style.cap_height * resolved.pen.bar_ratio
+
+
+def test_pop_two_base_matches_the_curve_width():
+    """2 の底の横棒は、上のカーブの右端まで伸ばす。"""
+    resolved = load_resolved("two", "pop")
+    outline = build_glyph(resolved)
+    curve_right = max(point.x for contour in outline.contours for point in contour)
+    base = _runs(outline, _bar_thickness(resolved) / 2.0)[0]
+    assert base[1] >= curve_right - 8.0
+
+
+def test_pop_five_bar_matches_the_belly_width():
+    """5 の上の横棒は、腹のカーブの右端まで伸ばす。"""
+    resolved = load_resolved("five", "pop")
+    outline = build_glyph(resolved)
+    belly_right = max(point.x for contour in outline.contours for point in contour)
+    bar = _runs(outline, resolved.style.cap_height - _bar_thickness(resolved) / 2.0)[0]
+    assert bar[1] >= belly_right - 8.0
+
+
 def test_pop_two_base_join_flows():
     """碗から底の横棒へ入る段差を、孤立した折れとして残さない。"""
     resolved = load_resolved("two", "pop")

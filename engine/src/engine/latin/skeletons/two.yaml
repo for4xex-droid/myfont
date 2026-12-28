@@ -21,3 +21,13 @@ strokes:
 joins: []
 sides: {left: round, right: round}
 expect: {contours: 1, holes: 0}
+variants:
+  pop:
+    # 太いカーブに対して底の横棒が短い。幅を広げ、カーブは今の大きさに戻す。
+    strokes:
+      - id: body
+        knots:
+          - [0.027, 0.73, smooth, 62]
+          - [0.429, 1.00, smooth, 0]
+          - [0.841, 0.76, smooth, 270]
+          - [0.170, 0.05, smooth, 222]

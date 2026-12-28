@@ -28,11 +28,16 @@ sides: {left: straight, right: round}
 expect: {contours: 1, holes: 0}
 variants:
   pop:
+    # 太い腹に対して上の横棒が短い。幅を広げ、横棒を右端まで伸ばし、腹は今の大きさに戻す。
     strokes:
+      - id: bar
+        knots: [[0.00, 1.00, line], [1.00, 1.00, line]]
+      - id: stem
+        knots: [[0.052, 1.00, line], [0.052, 0.47, line]]
       - id: bowl
         knots:
-          - [0.06, 0.51, smooth, 25]
-          - [0.48, 0.60, smooth, 0]
-          - [0.98, 0.30, smooth, 270]
-          - [0.50, 0.00, smooth, 180]
-          - [0.02, 0.16, smooth, 145]
+          - [0.052, 0.51, smooth, 25]
+          - [0.418, 0.60, smooth, 0]
+          - [0.854, 0.30, smooth, 270]
+          - [0.436, 0.00, smooth, 180]
+          - [0.017, 0.16, smooth, 145]
