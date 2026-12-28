@@ -20,3 +20,13 @@ strokes:
 joins: []
 sides: {left: diagonal, right: straight}
 expect: {contours: 2, holes: 1}
+variants:
+  pop:
+    # 太い幹でも三角の穴を残す。横画の高さは 0.42 のまま。
+    strokes:
+      - id: stem
+        knots: [[0.84, 0.00, line], [0.84, 1.00, line]]
+      - id: arm
+        knots: [[0.00, 0.42, line], [0.98, 0.42, line]]
+      - id: diag
+        knots: [[0.72, 1.00, line], [0.16, 0.42, line]]

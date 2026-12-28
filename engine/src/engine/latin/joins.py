@@ -1111,3 +1111,120 @@ def trim_apex_stub(points: list[Vec2]) -> list[Vec2]:
         if not changed:
             break
     return pts
+
+
+def _splice_bridge(
+    pts: list[Vec2],
+    index: int,
+    *,
+    reach: float,
+) -> list[Vec2] | None:
+    """尖った接合を、両側の接線で橋渡しする。"""
+    n = len(pts)
+    back_from, back_to, back_t, start = _cut_at(pts, index, -1, reach)
+    fwd_from, fwd_to, fwd_t, end = _cut_at(pts, index, 1, reach)
+    drop_first = back_to if back_t < 1.0 - 1e-9 else (back_to + 1) % n
+    drop_last = fwd_from if fwd_t > 1e-9 else (fwd_from - 1) % n
+    chain = _chain_through(pts, drop_first, drop_last, index)
+    if chain is None or index not in chain or len(chain) > n // 2:
+        return None
+    samples = _bridge(
+        start, pts[back_to] - pts[back_from], end, pts[fwd_to] - pts[fwd_from]
+    )
+    if not samples:
+        return None
+    bridge: list[Vec2] = []
+    if (start - pts[(drop_first - 1) % n]).length() > 1e-6:
+        bridge.append(start)
+    bridge.extend(samples)
+    if (end - pts[(drop_last + 1) % n]).length() > 1e-6:
+        bridge.append(end)
+    return _drop_span(pts, drop_first, drop_last, bridge)
+
+
+def _fillet_reverse_cusps(
+    points: list[Vec2],
+    *,
+    limit: float,
+    reach: float,
+    min_depth: float,
+    same_side: bool = False,
+    skip_level: bool = False,
+) -> list[Vec2]:
+    pts = _ring(points)
+    if len(pts) < 8:
+        return pts
+    for _ in range(6):
+        n = len(pts)
+        replaced = False
+        for i in range(n):
+            if _turn(pts[i - 1], pts[i], pts[(i + 1) % n]) > limit:
+                continue
+            if skip_level and (
+                _level_edge(pts[i - 1], pts[i]) or _level_edge(pts[i], pts[(i + 1) % n])
+            ):
+                continue
+            back_from, back_to, back_t, start = _cut_at(pts, i, -1, reach)
+            fwd_from, fwd_to, fwd_t, end = _cut_at(pts, i, 1, reach)
+            opened = (start.x - pts[i].x) * (end.x - pts[i].x)
+            if same_side and opened <= 0.0:
+                continue
+            if _chord_depth(pts[i], start, end) < min_depth:
+                continue
+            spliced = _splice_bridge(pts, i, reach=reach)
+            if spliced is None:
+                continue
+            pts = spliced
+            replaced = True
+            break
+        if not replaced:
+            break
+    return pts
+
+
+def fillet_hook_join(points: list[Vec2]) -> list[Vec2]:
+    """柄が碗へ入る同じ側の尖りだけを、接線の曲線でつなぐ。"""
+    return _fillet_reverse_cusps(
+        points, limit=-100.0, reach=42.0, min_depth=18.0, same_side=True, skip_level=True
+    )
+
+
+def fillet_bar_diagonal_joins(points: list[Vec2]) -> list[Vec2]:
+    """横棒の内側へ斜画が刺さった折り返しを、接線の曲線でつなぐ。"""
+    return _fillet_reverse_cusps(points, limit=-90.0, reach=26.0, min_depth=8.0)
+
+
+def fillet_bar_underside(points: list[Vec2]) -> list[Vec2]:
+    """横棒の下面が碗へ戻る折り返しを、接線の曲線でつなぐ。角の端は残す。"""
+    return _fillet_reverse_cusps(points, limit=-90.0, reach=28.0, min_depth=8.0)
+
+
+def fillet_leg_joins(points: list[Vec2]) -> list[Vec2]:
+    """脚が幹と碗の下面へ入る折り返しを、接線の曲線でつなぐ。"""
+    return _fillet_reverse_cusps(points, limit=-90.0, reach=18.0, min_depth=8.0)
+
+
+def fillet_base_join(points: list[Vec2]) -> list[Vec2]:
+    """碗が底の横棒へ入る段差だけを、接線の曲線でつなぐ。右の丸端は触らない。"""
+    pts = _ring(points)
+    edges = _long_horizontals(pts)
+    if not edges:
+        return pts
+    mid_y = (min(point.y for point in pts) + max(point.y for point in pts)) / 2.0
+    lowers = [edge[0] for edge in edges if edge[0] < mid_y]
+    if not lowers:
+        return pts
+    # 基線の下面ではなく、底の横棒の上面。
+    floor = max(lowers)
+    mid_x = (min(point.x for point in pts) + max(point.x for point in pts)) / 2.0
+    n = len(pts)
+    for i in range(n):
+        if abs(pts[i].y - floor) > 8.0 or pts[i].x > mid_x:
+            continue
+        turn = _turn(pts[i - 1], pts[i], pts[(i + 1) % n])
+        if not -70.0 < turn < -20.0:
+            continue
+        spliced = _splice_bridge(pts, i, reach=24.0)
+        if spliced is not None:
+            return spliced
+    return pts

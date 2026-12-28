@@ -22,3 +22,11 @@ joins:
   - {a: leg, b: stem, type: crotch}
 sides: {left: straight, right: diagonal}
 expect: {contours: 1, holes: 0}
+variants:
+  pop:
+    # 太い腕と脚でも、幹の右で股が開く。会う高さは 0.52 のまま。
+    strokes:
+      - id: arm
+        knots: [[0.16, 0.52, line], [1.00, 1.00, line]]
+      - id: leg
+        knots: [[0.16, 0.52, line], [0.96, 0.00, line]]

@@ -38,7 +38,12 @@ from engine.latin.joins import (
     ease_level_shoulders,
     fair_bar_joins,
     fill_crown_saddle,
+    fillet_bar_diagonal_joins,
+    fillet_bar_underside,
+    fillet_base_join,
     fillet_bowl_waist,
+    fillet_hook_join,
+    fillet_leg_joins,
     retract_end,
     smooth_side_pinches,
     trim_apex_stub,
@@ -2704,6 +2709,50 @@ def _round_branch_joins(samples, widths, resolved: Resolved) -> list[Path]:
     return paths
 
 
+def _repair_round_join(contour: list[Vec2], resolved: Resolved) -> list[Vec2]:
+    """丸い端の様式で、画が刺さった折り返しだけを接線でつなぐ。"""
+    strokes = resolved.skeleton.strokes
+    roles = {stroke.role for stroke in strokes}
+    ends = {tag for stroke in strokes for tag in stroke.ends}
+    if (
+        resolved.skeleton.expect_holes >= 1
+        and "round_end" in ends
+        and "bowl" in roles
+    ):
+        return fillet_hook_join(contour)
+    has_vertical = any(
+        stroke.role == "thick"
+        and abs(stroke.knots[0].x - stroke.knots[-1].x) < 1e-6
+        for stroke in strokes
+    )
+    has_diagonal = any(
+        stroke.role == "thick"
+        and abs(stroke.knots[0].x - stroke.knots[-1].x) > 1e-6
+        and abs(stroke.knots[0].y - stroke.knots[-1].y) > 1e-6
+        for stroke in strokes
+    )
+    if (
+        sum(stroke.role == "arm" for stroke in strokes) >= 2
+        and "bowl" not in roles
+        and has_diagonal
+        and not has_vertical
+    ):
+        return fillet_bar_diagonal_joins(contour)
+    if _bar_tail(resolved) is not None:
+        return fillet_bar_underside(contour)
+    if "bowl" in roles and "arm" in roles and "round_end" in ends:
+        return fillet_base_join(contour)
+    if (
+        "bowl" in roles
+        and has_vertical
+        and has_diagonal
+        and resolved.skeleton.expect_holes >= 1
+        and "round_end" not in ends
+    ):
+        return fillet_leg_joins(contour)
+    return contour
+
+
 def build_glyph(resolved: Resolved) -> GlyphOutline:
     resolved = _seat_arms(_raise_bars(resolved))
     stemmed = _stem_apex_outline(resolved)
@@ -2840,6 +2889,13 @@ def build_glyph(resolved: Resolved) -> GlyphOutline:
     left = _side_amount(style, resolved.skeleton.sides[0])
     right = _side_amount(style, resolved.skeleton.sides[1])
     seated, ink_width = _seat_on_ink(raw, holes, left)
+    if style.terminals.get("foot") == "round":
+        seated = tuple(
+            tuple(_repair_round_join(list(contour), resolved))
+            if not hole
+            else contour
+            for contour, hole in zip(seated, holes, strict=True)
+        )
     beak = style.terminals.get("open") == "beak" and any(
         "open" in stroke.ends for stroke in resolved.skeleton.strokes
     )

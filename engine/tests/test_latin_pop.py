@@ -164,7 +164,6 @@ def test_pop_no_isolated_reverse_bend(ch):
     # 横棒の内側の縁。Z は丸い端の弦が交わるので標本のずれを含む。
     levels = {
         "A": [0.22 * cap - bar] * 2,
-        "2": [2 * bar],
         "4": [0.42 * cap + half],
         "Z": [2 * bar, cap - 2 * bar],
     }
@@ -187,6 +186,12 @@ def test_pop_no_isolated_reverse_bend(ch):
                     for step in (-1, 1)
                 ):
                     continue
+            # 接線でつないだ接合は、連続して凹む。孤立した逆折れではない。
+            if any(
+                all(turns[(i + step * j) % len(turns)] < 0 for j in range(1, 4))
+                for step in (-1, 1)
+            ):
+                continue
             hits.append(ring[i].y)
     expected = levels.get(ch, [])
     assert sorted(hits) == pytest.approx(expected, abs=0.2)
@@ -301,3 +306,177 @@ def test_pop_w_peak_is_the_style_circle():
     runs = _runs(outline, ymax - dy)
     assert len(runs) == 1
     assert runs[0][1] - runs[0][0] == pytest.approx(_circle_chord(radius, dy), abs=1.5)
+
+
+def _outer_turns(outline, limit: float):
+    """外側の輪郭で、limit より鋭く逆へ折れる点。"""
+    found = []
+    for contour, hole in zip(outline.contours, outline.holes):
+        if hole:
+            continue
+        ring = list(contour)
+        if len(ring) > 2 and (ring[0] - ring[-1]).length() < 1e-6:
+            ring = ring[:-1]
+        count = len(ring)
+        for index in range(count):
+            before = ring[index - 1]
+            point = ring[index]
+            after = ring[(index + 1) % count]
+            incoming = point - before
+            outgoing = after - point
+            if incoming.length() < 0.5 or outgoing.length() < 0.5:
+                continue
+            turn = math.degrees(math.atan2(incoming.cross(outgoing), incoming.dot(outgoing)))
+            if turn < limit:
+                found.append((round(point.x, 1), round(point.y, 1), round(turn, 1)))
+    return found
+
+
+@pytest.mark.parametrize("ch", "69ZG")
+def test_pop_join_is_not_a_sharp_cusp(ch):
+    """柄と碗、斜画と横棒、横棒の下面は、尖った折り返しで会わない。"""
+    outline = build_glyph(load_resolved(glyph_name(ch), "pop"))
+    assert _outer_turns(outline, -70.0) == []
+
+
+def test_pop_two_base_join_flows():
+    """碗から底の横棒へ入る段差を、孤立した折れとして残さない。"""
+    resolved = load_resolved("two", "pop")
+    outline = build_glyph(resolved)
+    bar = resolved.pen.stem * resolved.style.cap_height / 2.0 * resolved.pen.bar_ratio
+    hits = []
+    ring = list(outline.contours[0])
+    if len(ring) > 2 and (ring[0] - ring[-1]).length() < 1e-6:
+        ring = ring[:-1]
+    count = len(ring)
+    for index in range(count):
+        point = ring[index]
+        if abs(point.y - 2.0 * bar) > 8.0 or point.x > outline.advance / 2.0:
+            continue
+        incoming = point - ring[index - 1]
+        outgoing = ring[(index + 1) % count] - point
+        if incoming.length() < 0.5 or outgoing.length() < 0.5:
+            continue
+        turn = math.degrees(math.atan2(incoming.cross(outgoing), incoming.dot(outgoing)))
+        if turn < -20.0:
+            hits.append((round(point.x, 1), round(point.y, 1), round(turn, 1)))
+    assert hits == []
+
+
+def test_pop_four_counter_is_wider_than_a_slit():
+    """太い幹でも、4 の三角の穴は潰れない。"""
+    resolved = load_resolved("four", "pop")
+    outline = build_glyph(resolved)
+    assert outline.hole_count == 1
+    hole = next(contour for contour, hole in zip(outline.contours, outline.holes) if hole)
+    width = max(point.x for point in hole) - min(point.x for point in hole)
+    stem = resolved.pen.stem * resolved.style.cap_height
+    assert width > stem * 0.7
+
+
+def _hole_box(outline):
+    hole = next(contour for contour, hole in zip(outline.contours, outline.holes) if hole)
+    return (
+        min(point.x for point in hole),
+        min(point.y for point in hole),
+        max(point.x for point in hole),
+        max(point.y for point in hole),
+    )
+
+
+def test_pop_r_shares_the_p_bowl():
+    """R の碗は P と同じ高さに座る。脚のために碗を下げない。"""
+    bowl = _hole_box(build_glyph(load_resolved("P", "pop")))
+    r_bowl = _hole_box(build_glyph(load_resolved("R", "pop")))
+    assert r_bowl[1] == pytest.approx(bowl[1], abs=1.0)
+    assert r_bowl[3] == pytest.approx(bowl[3], abs=1.0)
+
+
+def test_pop_r_leg_joins_are_not_sharp_cusps():
+    """脚は幹と碗の下面へ、尖った折り返しで入らない。"""
+    outline = build_glyph(load_resolved("R", "pop"))
+    assert _outer_turns(outline, -70.0) == []
+
+
+def test_pop_r_leg_leaves_from_under_the_bowl():
+    """R は P の碗の下から脚が出る。幹の途中まで脚を張り付けない。"""
+    resolved = load_resolved("R", "pop")
+    bowl = build_glyph(load_resolved("P", "pop"))
+    outline = build_glyph(resolved)
+    stem = resolved.pen.stem * resolved.style.cap_height
+    stem_right = _runs(bowl, 100)[0][1]
+    bowl_bottom = min(
+        point.y for point in bowl.contours[0] if point.x > stem_right + 8
+    )
+    assert len(_runs(outline, bowl_bottom - stem * 0.5)) >= 2
+
+
+def test_pop_r_diagonal_starts_right_of_the_stem():
+    """斜めの棒は、縦の棒から少し右に離れた所から出る。"""
+    resolved = load_resolved("R", "pop")
+    bowl = build_glyph(load_resolved("P", "pop"))
+    outline = build_glyph(resolved)
+    stem = resolved.pen.stem * resolved.style.cap_height
+    stem_right = _runs(bowl, 100)[0][1]
+    bowl_bottom = min(
+        point.y for point in bowl.contours[0] if point.x > stem_right + 8
+    )
+    runs = _runs(outline, bowl_bottom - 8)
+    assert len(runs) >= 2
+    assert runs[0][1] == pytest.approx(stem_right, abs=stem * 0.1)
+    assert runs[1][0] > stem_right + 8.0
+
+
+def test_pop_k_crotch_opens_within_a_stem():
+    """腕と脚は、幹の右縁で会ったあと、幹1本分の高さまでに分かれる。"""
+    resolved = load_resolved("K", "pop")
+    outline = build_glyph(resolved)
+    cap = resolved.style.cap_height
+    stem = resolved.pen.stem * cap
+    meet = next(stroke for stroke in resolved.skeleton.strokes if stroke.id == "arm").knots[0].y
+    assert len(_runs(outline, meet * cap + stem)) == 2
+
+
+def test_pop_six_nine_keep_white_under_the_round_end():
+    """太い丸端の下に白を残す。"""
+    six = _runs(build_glyph(load_resolved("six", "pop")), 495)
+    nine = _runs(build_glyph(load_resolved("nine", "pop")), 205)
+    assert len(six) == 2 and six[1][0] - six[0][1] > 0.0
+    assert len(nine) == 2 and nine[1][0] - nine[0][1] > 0.0
+
+
+def test_pop_g_keeps_the_square_bar_ends():
+    """横棒の角は丸めない。"""
+    outline = build_glyph(load_resolved("G", "pop"))
+    ring = list(outline.contours[0])
+    if len(ring) > 2 and (ring[0] - ring[-1]).length() < 1e-6:
+        ring = ring[:-1]
+    squares = []
+    count = len(ring)
+    for index in range(count):
+        incoming = ring[index] - ring[index - 1]
+        outgoing = ring[(index + 1) % count] - ring[index]
+        if incoming.length() < 0.5 or outgoing.length() < 0.5:
+            continue
+        turn = math.degrees(math.atan2(incoming.cross(outgoing), incoming.dot(outgoing)))
+        if abs(abs(turn) - 90.0) < 1.0:
+            squares.append(round(ring[index].y, 1))
+    assert len(squares) >= 2
+
+
+def test_pop_nine_matches_six_rotated():
+    """ポップの 9 は、6 をキャップ中央で 180° 回したもの。"""
+    six = build_glyph(load_resolved("six", "pop"))
+    nine = build_glyph(load_resolved("nine", "pop"))
+    ink = [point for contour in six.contours for point in contour]
+    cx = (min(point.x for point in ink) + max(point.x for point in ink)) / 2.0
+    cy = load_resolved("six", "pop").style.cap_height / 2.0
+    spun = [
+        (2.0 * cx - point.x, 2.0 * cy - point.y)
+        for contour in six.contours
+        for point in contour
+    ]
+    for contour in nine.contours:
+        for point in list(contour)[::4]:
+            nearest = min(math.hypot(point.x - x, point.y - y) for x, y in spun)
+            assert nearest <= 1.5

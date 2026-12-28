@@ -28,3 +28,9 @@ joins:
   - {a: leg, b: stem, type: L}
 sides: {left: straight, right: round}
 expect: {contours: 2, holes: 1}
+variants:
+  pop:
+    # 太い幹では右縁から出すと脚が幹に張り付く。碗の下、幹の少し右から出す。
+    strokes:
+      - id: leg
+        knots: [[0.42, 0.52, line], [0.86, 0.00, line]]
