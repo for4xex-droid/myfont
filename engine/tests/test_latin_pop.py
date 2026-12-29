@@ -385,6 +385,31 @@ def test_pop_two_base_join_flows():
     assert hits == []
 
 
+def test_pop_four_bar_pierces_the_stem():
+    """4 の横棒は縦棒を突き抜け、右へ出る。出は幹の 0.26 より広い。"""
+    outline = build_glyph(load_resolved("four", "pop"))
+    stem = max(_runs(outline, 80), key=lambda run: run[1] - run[0])
+    bar = max(_runs(outline, 0.42 * 700), key=lambda run: run[1] - run[0])
+    stem_width = load_resolved("four", "pop").pen.stem * 700
+    assert bar[1] > stem[1] + stem_width * 0.26
+
+
+def test_pop_four_bar_reaches_the_diagonal_left():
+    """4 の横棒は斜画の左端まで届く。斜画だけが横棒の左へ残らない。"""
+    outline = build_glyph(load_resolved("four", "pop"))
+    bar = max(_runs(outline, 0.42 * 700), key=lambda run: run[1] - run[0])
+    glyph_left = min(point.x for contour in outline.contours for point in contour)
+    assert bar[0] <= glyph_left + 8.0
+
+
+def test_pop_four_bar_left_does_not_outrun_the_diagonal():
+    """4 の横棒の左は斜画を受ける長さに留め、斜画より大きく左へは出さない。"""
+    outline = build_glyph(load_resolved("four", "pop"))
+    bar = max(_runs(outline, 0.42 * 700), key=lambda run: run[1] - run[0])
+    diagonal_left = min(point.x for point in outline.contours[0] if point.y > 372.0)
+    assert diagonal_left <= bar[0] + 32.0
+
+
 def test_pop_four_counter_is_wider_than_a_slit():
     """太い幹でも、4 の三角の穴は潰れない。"""
     resolved = load_resolved("four", "pop")

@@ -22,7 +22,7 @@ def test_pop_four_counts_both_steps_of_the_bar():
     ys = [point.y for point in outline.contours[0]]
     assert any(abs(y - 371.0) < 1.0 for y in ys)
     assert any(abs(y - 217.0) < 1.0 for y in ys)
-    assert _anchor_budget(ring, 30, 12, pop=True) == 12
+    assert _anchor_budget(ring, 30, 12, pop=True) == 15
 
 
 def test_long_chords_of_a_circle_are_not_straight_stems():
