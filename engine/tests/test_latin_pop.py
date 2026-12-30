@@ -161,11 +161,11 @@ def test_pop_no_isolated_reverse_bend(ch):
     cap = resolved.style.cap_height
     half = resolved.pen.stem * cap / 2
     bar = half * resolved.pen.bar_ratio
-    # 横棒の内側の縁。Z は丸い端の弦が交わるので標本のずれを含む。
+    # 横棒の内側の縁。Z の接合は接線の曲線なので、孤立した逆折れは残さない。
     levels = {
         "A": [0.22 * cap - bar] * 2,
         "4": [0.42 * cap + half],
-        "Z": [2 * bar, cap - 2 * bar],
+        "Z": [],
     }
     hits = []
     for contour in outline.contours:
@@ -339,6 +339,48 @@ def test_pop_join_is_not_a_sharp_cusp(ch):
     assert _outer_turns(outline, -70.0) == []
 
 
+def test_pop_z_bar_joins_are_not_notched():
+    """Z の斜画と横棒の内側は、切り欠きに見える折れを残さない。"""
+    outline = build_glyph(load_resolved("Z", "pop"))
+    assert _outer_turns(outline, -40.0) == []
+
+
+def _ink_ys(outline, x: float) -> list[float]:
+    ys: list[float] = []
+    for contour in outline.contours:
+        ring = list(contour)
+        for start, end in pairwise(ring + ring[:1]):
+            if (start.x - x) * (end.x - x) > 0.0 or abs(end.x - start.x) < 1e-9:
+                continue
+            t = (x - start.x) / (end.x - start.x)
+            if 0.0 <= t < 1.0:
+                ys.append(start.y + (end.y - start.y) * t)
+    ys.sort()
+    return ys
+
+
+def _aperture_gaps(outline, *, six: bool) -> list[float]:
+    xs = [point.x for point in outline.contours[0]]
+    gaps = []
+    for x in range(int(min(xs)) + 10, int(max(xs)) - 10, 20):
+        ys = _ink_ys(outline, float(x))
+        if len(ys) != 6:
+            continue
+        gaps.append(ys[4] - ys[3] if six else ys[2] - ys[1])
+    return gaps
+
+
+def test_pop_six_nine_apertures_stay_open():
+    """6 と 9 の柄の下のあきは、幹の半分より広く残す。"""
+    resolved = load_resolved("six", "pop")
+    stem = resolved.pen.stem * resolved.style.cap_height
+    six = _aperture_gaps(build_glyph(resolved), six=True)
+    nine = _aperture_gaps(build_glyph(load_resolved("nine", "pop")), six=False)
+    assert six and nine
+    assert sorted(six)[len(six) // 2] >= stem * 0.55
+    assert sorted(nine)[len(nine) // 2] >= stem * 0.55
+
+
 def _bar_thickness(resolved):
     return resolved.pen.stem * resolved.style.cap_height * resolved.pen.bar_ratio
 
@@ -486,8 +528,15 @@ def test_pop_k_crotch_opens_within_a_stem():
 
 def test_pop_six_nine_keep_white_under_the_round_end():
     """太い丸端の下に白を残す。"""
-    six = _runs(build_glyph(load_resolved("six", "pop")), 495)
-    nine = _runs(build_glyph(load_resolved("nine", "pop")), 205)
+    six_resolved = load_resolved("six", "pop")
+    nine_resolved = load_resolved("nine", "pop")
+    six_outline = build_glyph(six_resolved)
+    nine_outline = build_glyph(nine_resolved)
+    stem = six_resolved.pen.stem * six_resolved.style.cap_height
+    six_hole = next(contour for contour, hole in zip(six_outline.contours, six_outline.holes) if hole)
+    nine_hole = next(contour for contour, hole in zip(nine_outline.contours, nine_outline.holes) if hole)
+    six = _runs(six_outline, max(point.y for point in six_hole) + stem - 1.0)
+    nine = _runs(nine_outline, min(point.y for point in nine_hole) - stem + 1.0)
     assert len(six) == 2 and six[1][0] - six[0][1] > 0.0
     assert len(nine) == 2 and nine[1][0] - nine[0][1] > 0.0
 

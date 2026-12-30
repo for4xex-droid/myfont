@@ -1191,7 +1191,7 @@ def fillet_hook_join(points: list[Vec2]) -> list[Vec2]:
 
 def fillet_bar_diagonal_joins(points: list[Vec2]) -> list[Vec2]:
     """横棒の内側へ斜画が刺さった折り返しを、接線の曲線でつなぐ。"""
-    return _fillet_reverse_cusps(points, limit=-90.0, reach=26.0, min_depth=8.0)
+    return _fillet_reverse_cusps(points, limit=-40.0, reach=36.0, min_depth=8.0)
 
 
 def fillet_bar_underside(points: list[Vec2]) -> list[Vec2]:
